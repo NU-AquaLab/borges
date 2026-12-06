@@ -17,15 +17,43 @@ from ..config import get_config
 from ..data.processors import ASNProcessor
 from ..models import APIUsageStats, ASRelationship, FaviconAnalysis, NetworkGroup
 from ..utils import get_logger
+from ..utils.llm_client import LLMStopError
 from .number_validator import validate_llm_output
 
 logger = get_logger(__name__)
+
+# US$ per million (input, output) tokens, for the cost estimate when api.llm
+# sets no price. Only the paper model's 2024 price is known
+KNOWN_PRICES_PER_MTOK: Dict[str, Tuple[float, float]] = {
+    "gpt-4o-mini": (0.15, 0.60),
+}
 
 
 class ASList(BaseModel):
     """Model for LLM AS detection output."""
 
     ASs: Optional[List[int]] = Field(None, description="List of AS numbers")
+
+
+def answer_asns(result: object) -> list:
+    """ASNs in a parsed ``as_detection`` answer, before validation.
+
+    The prompt asks for ``{"ASs": [...]}``, but its own examples show a bare
+    list (``Output: [12345]``), and some models answer that way, or with
+    ``null`` for no siblings. All three shapes are accepted; an object is read
+    exactly as before. Items are left to ``validate_llm_output``, which keeps
+    only numbers that appear in the text.
+
+    Raises:
+        ValueError: If the answer is not an object, a list or null
+    """
+    if result is None:
+        return []
+    if isinstance(result, dict):
+        return result.get("ASs", []) or []
+    if isinstance(result, list):
+        return result
+    raise ValueError(f"answer is not a list of ASNs: {result!r}")
 
 
 # ASList as a strict JSON schema, for servers that constrain decoding to it
@@ -78,6 +106,7 @@ class ASRelationshipAnalyzer:
 
         # Initialize cost tracking
         self.api_usage = APIUsageStats()
+        self._warned_unknown_price = False
 
     def analyze_as(self, asn: int, notes: str, aka: str) -> ASRelationship:
         """Analyze AS relationships from notes and AKA fields.
@@ -101,6 +130,8 @@ class ASRelationshipAnalyzer:
             )
             return self._relationship_from_response(asn, notes, aka, response)
 
+        except LLMStopError:
+            raise
         except Exception as e:
             return self._error_relationship(asn, e)
 
@@ -145,6 +176,7 @@ class ASRelationshipAnalyzer:
 
         Raises:
             OutputParserException: If the answer is not valid JSON
+            ValueError: If the JSON is not a list of ASNs (see answer_asns)
         """
         # Parse the response
         result = self.parser.parse(response.content)
@@ -153,7 +185,7 @@ class ASRelationshipAnalyzer:
         self._track_api_usage(notes or "", aka or "")
 
         # Extract ASNs from LLM
-        llm_asns = result.get("ASs", []) if result else []
+        llm_asns = answer_asns(result)
 
         # Validate LLM output - filter out hallucinated ASNs
         input_text = f"{notes or ''} {aka or ''}".strip()
@@ -331,11 +363,35 @@ class ASRelationshipAnalyzer:
         self.api_usage.total_input_tokens += estimated_input_tokens
         self.api_usage.total_output_tokens += estimated_output_tokens
 
-        # Calculate cost based on gpt-4o-mini pricing (as of 2024)
-        # Input: $0.15 per 1M tokens, Output: $0.60 per 1M tokens
-        input_cost = (estimated_input_tokens / 1_000_000) * 0.15
-        output_cost = (estimated_output_tokens / 1_000_000) * 0.60
+        prices = self._prices()
+        if prices is None:
+            return
+        input_price, output_price = prices
+        input_cost = (estimated_input_tokens / 1_000_000) * input_price
+        output_cost = (estimated_output_tokens / 1_000_000) * output_price
         self.api_usage.estimated_cost_usd += input_cost + output_cost
+
+    def _prices(self) -> Optional[Tuple[float, float]]:
+        """US$ per million input and output tokens, or None if unknown.
+
+        ``api.llm.input_price_per_mtok`` and ``output_price_per_mtok`` win;
+        otherwise only the paper model's price is known.
+        """
+        llm = get_config().api.llm
+        if (
+            llm.input_price_per_mtok is not None
+            or llm.output_price_per_mtok is not None
+        ):
+            return (llm.input_price_per_mtok or 0.0, llm.output_price_per_mtok or 0.0)
+        prices = KNOWN_PRICES_PER_MTOK.get(self.llm_client.model)
+        if prices is None and not self._warned_unknown_price:
+            self._warned_unknown_price = True
+            logger.info(
+                f"No price known for {self.llm_client.model}: the cost estimate "
+                "stays at 0. Set api.llm.input_price_per_mtok and "
+                "output_price_per_mtok to estimate it"
+            )
+        return prices
 
     def get_api_usage(self) -> APIUsageStats:
         """Get current API usage statistics.
@@ -425,6 +481,8 @@ class FaviconAnalyzer:
             response = self.llm_client.invoke([self._message(favicon_bytes, urls)])
             return self._analysis_from_response(favicon_bytes, urls, response)
 
+        except LLMStopError:
+            raise
         except Exception as e:
             return self._error_analysis(favicon_bytes, urls, e)
 

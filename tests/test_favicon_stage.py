@@ -11,6 +11,7 @@ from borges.analyzers.llm_analyzer import FaviconAnalyzer
 from borges.models import WebsiteInfo
 from borges.models.as_network import ASNetwork
 from borges.pipeline.stages import FaviconAnalysisStage
+from borges.utils.llm_client import LLMModelUnavailable
 
 from .test_llm_client import FakeServer, use_llm  # noqa: F401 (fixture)
 
@@ -100,6 +101,26 @@ class TestFaviconAnalysisStage:
         concurrent = run_stage(4, use_llm)
         assert concurrent == sequential
         assert len(server.requests) == 16
+
+
+class TestFaviconStop:
+    @pytest.fixture
+    def server(self):
+        def gone(prompt: str):
+            # analyze_favicons sends 4 requests first: fail in Step 3
+            if len(fake.requests) > 4 and "gamma-one.com/" in prompt:
+                return (404, {"error": {"message": "model not found"}})
+            return answer(prompt)
+
+        fake = FakeServer(gone)
+        yield fake
+        fake.close()
+
+    @pytest.mark.parametrize("concurrency", [1, 4])
+    def test_model_unavailable_stops_the_stage(self, use_llm, server, concurrency):
+        use_llm(max_concurrency=concurrency)
+        with pytest.raises(LLMModelUnavailable):
+            FaviconAnalysisStage("favicon_analysis", {}).run(stage_context())
 
 
 class TestFaviconBatch:
