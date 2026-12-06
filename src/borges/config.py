@@ -141,7 +141,10 @@ class ScrapingConfig(BaseModel):
         timeout: int = 30
         user_agent: str = "Borges AS Inference 1.0"
         retry_attempts: int = 3
-        delay_between_requests: float = 0.1
+        # Minimum seconds between request starts, across all workers (0 = off)
+        delay_between_requests: float = 0.0
+        # Days a failed lookup is remembered; 0 refetches every failure
+        failure_cache_max_age_days: float = 7.0
 
     class FaviconConfig(BaseModel):
         """Favicon scraping configuration."""
@@ -155,6 +158,10 @@ class ScrapingConfig(BaseModel):
             "size": 16,
         }
         retry_attempts: int = 3
+        # Minimum seconds between request starts, across all workers (0 = off)
+        delay_between_requests: float = 0.0
+        # Days a failed or invalid favicon is remembered; 0 refetches them
+        failure_cache_max_age_days: float = 7.0
 
     html: HTMLConfig
     favicon: FaviconConfig

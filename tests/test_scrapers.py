@@ -1,0 +1,461 @@
+"""Tests for the redirect and favicon scrapers against a local fake HTTP server.
+
+No test reaches the network: every request goes to 127.0.0.1.
+"""
+
+import json
+import threading
+import time
+from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
+from unittest import mock
+
+import pytest
+import yaml
+from PIL import Image
+
+import borges.config as config_module
+from borges.config import load_config, set_config
+from borges.resources import default_config_path
+from borges.scrapers import FaviconScraper, RedirectScraper
+from borges.scrapers._http import RequestRateLimiter
+
+
+def _png() -> bytes:
+    buf = BytesIO()
+    Image.new("RGB", (4, 4), (255, 0, 0)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+PNG = _png()
+
+
+class FakeServer:
+    """Threaded HTTP server on 127.0.0.1 that counts requests.
+
+    Paths:
+        /ok/<x>          200
+        /redirect/<x>    301 to /ok/<x>
+        /status/<code>   that status code
+        /flaky/<x>       503 on the first request for <x>, then 200
+        /favicon?...     PNG, or garbage if the url parameter contains "bad"
+    """
+
+    def __init__(self):
+        self.counts = Counter()
+        self.lock = threading.Lock()
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _respond(self, send_body):
+                path = self.path
+                with server.lock:
+                    server.counts[(self.command, path)] += 1
+                    seen = sum(n for (_, p), n in server.counts.items() if p == path)
+                status, headers, body = 200, {}, b"ok"
+                if path.startswith("/redirect/"):
+                    status = 301
+                    headers["Location"] = "/ok/" + path.split("/", 2)[2]
+                elif path.startswith("/status/"):
+                    status = int(path.split("/")[2])
+                elif path.startswith("/flaky/"):
+                    status = 503 if seen == 1 else 200
+                elif path.startswith("/favicon"):
+                    body = b"not an image" if "bad" in path else PNG
+                self.send_response(status)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if send_body:
+                    self.wfile.write(body)
+
+            def do_HEAD(self):
+                self._respond(send_body=False)
+
+            def do_GET(self):
+                self._respond(send_body=True)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.thread = threading.Thread(
+            target=self.httpd.serve_forever, args=(0.05,), daemon=True
+        )
+        self.thread.start()
+
+    def requests_for(self, path):
+        with self.lock:
+            return sum(n for (_, p), n in self.counts.items() if p == path)
+
+    def total(self):
+        with self.lock:
+            return sum(self.counts.values())
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def server():
+    fake = FakeServer()
+    yield fake
+    fake.close()
+
+
+@pytest.fixture
+def configure(tmp_path, server):
+    """Load the default config with data under tmp_path and scraping overrides."""
+    previous = config_module._config
+
+    def apply(html=None, favicon=None):
+        data = yaml.safe_load(default_config_path().read_text())
+        data["paths"]["base_dir"] = str(tmp_path / "data")
+        data["logging"]["log_dir"] = str(tmp_path / "logs")
+        data["scraping"]["html"].update(html or {})
+        data["scraping"]["favicon"].update(
+            {"google_favicon_api": server.url + "/favicon", **(favicon or {})}
+        )
+        path = tmp_path / "config.yaml"
+        path.write_text(yaml.safe_dump(data))
+        set_config(load_config(path))
+
+    apply()
+    yield apply
+    config_module._config = previous
+
+
+def _redirect_scraper(cache_dir):
+    scraper = RedirectScraper(cache_dir=cache_dir)
+    scraper.session.trust_env = False  # never use a proxy from the environment
+    return scraper
+
+
+def _favicon_scraper(cache_dir):
+    scraper = FaviconScraper(cache_dir=cache_dir)
+    scraper.session.trust_env = False
+    return scraper
+
+
+# --- rate limiter -----------------------------------------------------------
+
+
+def test_rate_limiter_off_by_default():
+    limiter = RequestRateLimiter()
+    start = time.monotonic()
+    for _ in range(1000):
+        limiter.wait()
+    assert time.monotonic() - start < 0.5
+
+
+def test_rate_limiter_spaces_starts_across_threads():
+    limiter = RequestRateLimiter(0.03)
+    starts = []
+    lock = threading.Lock()
+
+    def worker():
+        for _ in range(5):
+            limiter.wait()
+            with lock:
+                starts.append(time.monotonic())
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    starts.sort()
+    gaps = [b - a for a, b in zip(starts, starts[1:])]
+    assert len(starts) == 20
+    assert min(gaps) >= 0.025
+
+
+# --- redirect scraper ---------------------------------------------------------
+
+
+def test_many_fast_urls_have_no_sleep_floor(configure, server, tmp_path):
+    # The old collector slept 0.1 s per result: 200 URLs took at least 20 s.
+    configure(html={"max_workers": 20})
+    scraper = _redirect_scraper(tmp_path / "cache")
+    urls = [f"{server.url}/ok/{i}" for i in range(200)]
+
+    start = time.monotonic()
+    results = scraper.scrape_urls(urls)
+    elapsed = time.monotonic() - start
+
+    assert len(results) == 200
+    assert all(r.error is None for r in results)
+    assert elapsed < 5
+
+
+def test_delay_between_requests_spaces_redirect_requests(configure, server, tmp_path):
+    configure(html={"max_workers": 10, "delay_between_requests": 0.05})
+    scraper = _redirect_scraper(tmp_path / "cache")
+    urls = [f"{server.url}/ok/{i}" for i in range(10)]
+
+    start = time.monotonic()
+    scraper.scrape_urls(urls)
+    elapsed = time.monotonic() - start
+
+    # 10 request starts 0.05 s apart need at least 0.45 s
+    assert elapsed >= 0.44
+
+
+def test_connection_pool_sized_to_workers(configure, tmp_path):
+    configure(html={"max_workers": 64})
+    scraper = _redirect_scraper(tmp_path / "cache")
+    adapter = scraper.session.get_adapter("https://example.org")
+    assert adapter._pool_maxsize == 64
+    assert adapter._pool_connections == 64
+
+    scraper._ensure_pool(128)
+    assert scraper.session.get_adapter("http://x")._pool_maxsize == 128
+
+
+def test_cached_success_round_trips(configure, server, tmp_path):
+    scraper = _redirect_scraper(tmp_path / "cache")
+    url = f"{server.url}/redirect/a"
+
+    first = scraper.scrape_urls([url])[0]
+    assert first.error is None
+    assert str(first.final_url) == f"{server.url}/ok/a"
+    assert [str(u) for u in first.redirects] == [url]
+    requests_after_first = server.total()
+
+    second = _redirect_scraper(tmp_path / "cache").scrape_urls([url])[0]
+    assert server.total() == requests_after_first  # served from cache
+    assert second.final_url == first.final_url
+    assert second.redirects == first.redirects
+    assert second.original_url == first.original_url
+    assert second.error is None
+
+
+def test_failure_is_cached_with_live_shape(configure, tmp_path):
+    cache_dir = tmp_path / "cache"
+    url = "http://dead.invalid/"
+    scraper = _redirect_scraper(cache_dir)
+    with mock.patch.object(
+        scraper, "_fetch_redirects", side_effect=OSError("host is down")
+    ) as fetch:
+        live = scraper.scrape_urls([url])[0]
+    assert fetch.call_count == 1
+    assert live.error == "host is down"
+    assert list(cache_dir.glob("*.redirect-failed"))
+
+    rerun = _redirect_scraper(cache_dir)
+    with mock.patch.object(rerun, "_fetch_redirects") as fetch:
+        cached = rerun.scrape_urls([url])[0]
+        single = rerun.scrape_url(url)
+    fetch.assert_not_called()
+
+    for result in (cached, single):
+        assert result.original_url == live.original_url
+        assert result.error == live.error
+        assert result.final_url is None
+        assert result.redirects == []
+        assert result.html_content is None
+
+
+def _age_failures(cache_dir, pattern, days):
+    for path in cache_dir.glob(pattern):
+        record = json.loads(path.read_text())
+        record["timestamp"] -= days * 86400
+        path.write_text(json.dumps(record))
+
+
+def test_failure_cache_expires(configure, tmp_path):
+    configure(html={"failure_cache_max_age_days": 7})
+    cache_dir = tmp_path / "cache"
+    url = "http://dead.invalid/"
+    scraper = _redirect_scraper(cache_dir)
+    with mock.patch.object(scraper, "_fetch_redirects", side_effect=OSError("down")):
+        scraper.scrape_urls([url])
+
+    _age_failures(cache_dir, "*.redirect-failed", days=8)
+
+    rerun = _redirect_scraper(cache_dir)
+    with mock.patch.object(
+        rerun, "_fetch_redirects", return_value=(url, [], "http://alive.invalid/")
+    ) as fetch:
+        result = rerun.scrape_urls([url])[0]
+    assert fetch.call_count == 1
+    assert result.error is None
+    assert str(result.final_url) == "http://alive.invalid/"
+    # the success replaces the recorded failure
+    assert not list(cache_dir.glob("*.redirect-failed"))
+
+
+def test_failure_cache_can_be_ignored(configure, tmp_path):
+    cache_dir = tmp_path / "cache"
+    url = "http://dead.invalid/"
+    scraper = _redirect_scraper(cache_dir)
+    with mock.patch.object(scraper, "_fetch_redirects", side_effect=OSError("down")):
+        scraper.scrape_urls([url])
+
+    configure(html={"failure_cache_max_age_days": 0})
+    rerun = _redirect_scraper(cache_dir)
+    with mock.patch.object(
+        rerun, "_fetch_redirects", side_effect=OSError("down")
+    ) as fetch:
+        rerun.scrape_urls([url])
+    assert fetch.call_count == 1
+
+
+def test_corrupt_failure_record_is_refetched(configure, tmp_path):
+    cache_dir = tmp_path / "cache"
+    url = "http://dead.invalid/"
+    scraper = _redirect_scraper(cache_dir)
+    scraper._get_failure_path(url).write_text("{not json")
+    with mock.patch.object(
+        scraper, "_fetch_redirects", side_effect=OSError("down")
+    ) as fetch:
+        scraper.scrape_urls([url])
+    assert fetch.call_count == 1
+
+
+def test_use_cache_false_writes_nothing(configure, tmp_path):
+    cache_dir = tmp_path / "cache"
+    scraper = _redirect_scraper(cache_dir)
+    with mock.patch.object(scraper, "_fetch_redirects", side_effect=OSError("down")):
+        scraper.scrape_urls(["http://dead.invalid/"], use_cache=False)
+    assert not list(cache_dir.iterdir())
+
+
+LONG = "x" * 300  # longer than a file name may be
+
+
+def test_long_urls_do_not_stop_the_batch(configure, tmp_path):
+    long_ok = f"http://ok.invalid/{LONG}"
+    long_bad = f"http://bad.invalid/{LONG}"
+    normal = [f"http://site{i}.invalid/" for i in range(5)]
+    dead = "http://dead.invalid/"
+
+    def fetch(url):
+        if "bad" in url or "dead" in url:
+            raise OSError("host is down")
+        return (url, [], url)
+
+    scraper = _redirect_scraper(tmp_path / "cache")
+    with mock.patch.object(scraper, "_fetch_redirects", side_effect=fetch):
+        results = scraper.scrape_urls(normal + [long_ok, long_bad, dead])
+    by_url = {str(r.original_url): r for r in results}
+
+    assert len(results) == 8
+    for url in normal:
+        assert by_url[url].error is None
+        assert str(by_url[url].final_url) == url
+    assert by_url[dead].error == "host is down"
+    assert by_url[long_bad].error == "host is down"
+    # The success cannot be cached; as before, it is reported as an error
+    assert by_url[long_ok].error
+
+    # A rerun reads the caches without tripping over the long names
+    rerun = _redirect_scraper(tmp_path / "cache")
+    with mock.patch.object(rerun, "_fetch_redirects", side_effect=fetch) as f:
+        again = rerun.scrape_urls(normal + [long_ok, long_bad, dead])
+    assert len(again) == 8
+    assert f.call_count == 2  # only the two long URLs are fetched again
+
+    # Without the cache the long URL simply succeeds
+    with mock.patch.object(rerun, "_fetch_redirects", side_effect=fetch):
+        result = rerun.scrape_urls([long_ok], use_cache=False)[0]
+    assert result.error is None
+
+
+def test_failing_favicon_cache_writes_do_not_stop_the_batch(
+    configure, server, tmp_path
+):
+    cache_dir = tmp_path / "favicons"
+    scraper = _favicon_scraper(cache_dir)
+    good = "https://good.example/"
+    unwritable = "https://unwritable.example/"
+    bad = "https://bad.example/"  # not an image: a failure record is written
+    real_save = scraper._save_to_cache
+    real_failure_path = scraper._get_failure_path
+
+    def save(url, data):
+        if url == unwritable:
+            raise OSError("File name too long")
+        real_save(url, data)
+
+    def failure_path(url):
+        if url == bad:  # a directory that does not exist: the write fails
+            return tmp_path / "missing" / "x.favicon-failed"
+        return real_failure_path(url)
+
+    with (
+        mock.patch.object(scraper, "_save_to_cache", side_effect=save),
+        mock.patch.object(scraper, "_get_failure_path", side_effect=failure_path),
+    ):
+        results = scraper.scrape_favicons([good, unwritable, bad])
+
+    # As before, a favicon that cannot be cached is reported as missing
+    assert results == {good: PNG}
+    assert len(list(cache_dir.glob("*.favicon"))) == 1
+
+
+# --- favicon scraper ----------------------------------------------------------
+
+
+def test_many_favicons_have_no_sleep_floor(configure, server, tmp_path):
+    # The old collector slept 0.1 s per result: 100 URLs took at least 10 s.
+    configure(favicon={"max_workers": 20})
+    scraper = _favicon_scraper(tmp_path / "favicons")
+    urls = [f"https://site{i}.example/" for i in range(100)]
+
+    start = time.monotonic()
+    results = scraper.scrape_favicons(urls)
+    elapsed = time.monotonic() - start
+
+    assert len(results) == 100
+    assert all(data == PNG for data in results.values())
+    assert elapsed < 4
+
+
+def test_delay_between_requests_spaces_favicon_requests(configure, server, tmp_path):
+    configure(favicon={"max_workers": 10, "delay_between_requests": 0.05})
+    scraper = _favicon_scraper(tmp_path / "favicons")
+    urls = [f"https://site{i}.example/" for i in range(10)]
+
+    start = time.monotonic()
+    scraper.scrape_favicons(urls)
+    assert time.monotonic() - start >= 0.44
+
+
+def test_invalid_favicon_is_cached_as_failure(configure, server, tmp_path):
+    cache_dir = tmp_path / "favicons"
+    good, bad = "https://good.example/", "https://bad.example/"
+
+    first = _favicon_scraper(cache_dir).scrape_favicons([good, bad])
+    assert set(first) == {good}
+    requests_after_first = server.total()
+
+    # Pipeline code reads *.favicon; failure records must not match it
+    assert len(list(cache_dir.glob("*.favicon"))) == 1
+    assert len(list(cache_dir.glob("*.favicon-failed"))) == 1
+
+    second = _favicon_scraper(cache_dir).scrape_favicons([good, bad])
+    assert second == first
+    assert server.total() == requests_after_first
+
+
+def test_favicon_failure_cache_expires_and_force_fresh_ignores_it(
+    configure, server, tmp_path
+):
+    cache_dir = tmp_path / "favicons"
+    bad = "https://bad.example/"
+    _favicon_scraper(cache_dir).scrape_favicons([bad])
+    n = server.total()
+
+    _favicon_scraper(cache_dir).scrape_favicons([bad], force_fresh=True)
+    assert server.total() == n + 1
+
+    _age_failures(cache_dir, "*.favicon-failed", days=8)
+    _favicon_scraper(cache_dir).scrape_favicons([bad])
+    assert server.total() == n + 2

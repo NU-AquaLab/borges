@@ -1,7 +1,6 @@
 """Redirect-only scraping functionality."""
 
 import pickle
-import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -11,6 +10,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 
 from ..config import get_config
 from ..models import WebsiteInfo
+from ._http import FailureCache, RequestRateLimiter, mount_connection_pool
 
 
 class RedirectScraper:
@@ -27,9 +27,22 @@ class RedirectScraper:
         self.cache_dir = cache_dir or config.paths.html_cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
-        # Session for connection pooling
+        # Session for connection pooling, one pooled connection per worker
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": self.config.user_agent})
+        self._pool_size = 0
+        self._ensure_pool(self.config.max_workers)
+
+        # Spacing of request starts across all worker threads (0 = off)
+        self._rate_limiter = RequestRateLimiter(self.config.delay_between_requests)
+        # Failed lookups, so reruns do not wait for dead hosts again
+        self._failures = FailureCache(self.config.failure_cache_max_age_days)
+
+    def _ensure_pool(self, max_workers: int) -> None:
+        """Make the connection pool at least as large as the worker count."""
+        if max_workers > self._pool_size:
+            mount_connection_pool(self.session, max_workers)
+            self._pool_size = max_workers
 
     def _get_cache_path(self, url: str) -> Path:
         """Get cache file path for URL.
@@ -44,6 +57,10 @@ class RedirectScraper:
         filename = url.replace("/", "_").replace(":", "_") + ".redirect"
         return self.cache_dir / filename
 
+    def _get_failure_path(self, url: str) -> Path:
+        """Get the path that records a failed lookup of URL."""
+        return self._get_cache_path(url).with_suffix(".redirect-failed")
+
     def _is_cached(self, url: str) -> bool:
         """Check if URL is already cached.
 
@@ -53,7 +70,10 @@ class RedirectScraper:
         Returns:
             True if cached
         """
-        return self._get_cache_path(url).exists()
+        return (
+            self._get_cache_path(url).exists()
+            or self._failures.load(self._get_failure_path(url)) is not None
+        )
 
     def _load_from_cache(self, url: str) -> Optional[Tuple[str, List[str], str]]:
         """Load URL data from cache.
@@ -65,13 +85,18 @@ class RedirectScraper:
             Cached data or None
         """
         cache_path = self._get_cache_path(url)
-        if cache_path.exists():
+        try:
+            with open(cache_path, "rb") as f:
+                return pickle.load(f)
+        except OSError:
+            # Missing, or unreadable (e.g. file name too long): not cached
+            return None
+        except Exception:
+            # Corrupted cache file
             try:
-                with open(cache_path, "rb") as f:
-                    return pickle.load(f)
-            except Exception:
-                # Corrupted cache file
-                cache_path.unlink()
+                cache_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         return None
 
     def _save_to_cache(self, url: str, data: Tuple[str, List[str], str]) -> None:
@@ -98,12 +123,15 @@ class RedirectScraper:
             Tuple of (original_url, redirects, final_url)
         """
         # Use HEAD request to avoid downloading content
+        self._rate_limiter.wait()
         response = self.session.head(
             url, timeout=self.config.timeout, allow_redirects=True
         )
 
         # If HEAD fails, fall back to GET with stream=True
         if response.status_code >= 400:
+            response.close()
+            self._rate_limiter.wait()
             response = self.session.get(
                 url,
                 timeout=self.config.timeout,
@@ -111,13 +139,61 @@ class RedirectScraper:
                 stream=True,  # Don't download the body
             )
 
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
 
-        # Extract redirect chain
-        redirects = [hist.url for hist in response.history]
-        final_url = response.url
+            # Extract redirect chain
+            redirects = [hist.url for hist in response.history]
+            final_url = response.url
+        finally:
+            # Release the connection; the body is never read
+            response.close()
 
         return (url, redirects, final_url)
+
+    def _load_cached(self, url: str) -> Optional[WebsiteInfo]:
+        """Return the cached result for URL (success or failure), if any."""
+        cached_data = self._load_from_cache(url)
+        if cached_data:
+            orig_url, redirects, final_url = cached_data
+            return WebsiteInfo(
+                original_url=orig_url,
+                redirects=redirects,
+                final_url=final_url,
+                html_content=None,  # No HTML content
+            )
+        error = self._failures.load(self._get_failure_path(url))
+        if error is not None:
+            # Same shape as a live failure
+            return WebsiteInfo(original_url=url, error=error)
+        return None
+
+    def _fetch_and_cache(self, url: str, use_cache: bool) -> WebsiteInfo:
+        """Fetch URL without consulting the cache, then cache the outcome."""
+        try:
+            data = self._fetch_redirects(url)
+        except Exception as e:
+            error = str(e)
+            if use_cache:
+                self._failures.save(self._get_failure_path(url), url, error)
+            return WebsiteInfo(original_url=url, error=error)
+
+        # As before, a failing cache write (e.g. a URL too long for a file
+        # name) turns the result into an error instead of stopping the batch.
+        try:
+            orig_url, redirects, final_url = data
+            if use_cache:
+                self._save_to_cache(url, data)
+                self._failures.clear(self._get_failure_path(url))
+
+            return WebsiteInfo(
+                original_url=orig_url,
+                redirects=redirects,
+                final_url=final_url,
+                html_content=None,  # No HTML content
+            )
+        except Exception as e:
+            return WebsiteInfo(original_url=url, error=str(e))
 
     def scrape_url(self, url: str, use_cache: bool = True) -> WebsiteInfo:
         """Scrape redirect information for a single URL.
@@ -129,36 +205,13 @@ class RedirectScraper:
         Returns:
             Website information (without HTML content)
         """
-        # Check cache first
+        # Check cache first (successes, then recorded failures)
         if use_cache:
-            cached_data = self._load_from_cache(url)
-            if cached_data:
-                orig_url, redirects, final_url = cached_data
-                return WebsiteInfo(
-                    original_url=orig_url,
-                    redirects=redirects,
-                    final_url=final_url,
-                    html_content=None,  # No HTML content
-                )
+            cached = self._load_cached(url)
+            if cached is not None:
+                return cached
 
-        # Fetch redirects
-        try:
-            data = self._fetch_redirects(url)
-            orig_url, redirects, final_url = data
-
-            # Save to cache
-            if use_cache:
-                self._save_to_cache(url, data)
-
-            return WebsiteInfo(
-                original_url=orig_url,
-                redirects=redirects,
-                final_url=final_url,
-                html_content=None,  # No HTML content
-            )
-
-        except Exception as e:
-            return WebsiteInfo(original_url=url, error=str(e))
+        return self._fetch_and_cache(url, use_cache)
 
     def scrape_urls(
         self,
@@ -181,40 +234,36 @@ class RedirectScraper:
         if max_workers is None:
             max_workers = self.config.max_workers
 
+        self._ensure_pool(max_workers)
         results = []
 
-        # Filter out already cached URLs if using cache
+        # Load cached results (one read per URL); the rest is fetched
         if use_cache:
-            urls_to_fetch = [url for url in urls if not self._is_cached(url)]
-            cached_urls = [url for url in urls if self._is_cached(url)]
-
-            # Load cached results
-            for url in cached_urls:
-                result = self.scrape_url(url, use_cache=True)
-                results.append(result)
+            urls_to_fetch = []
+            for url in urls:
+                cached = self._load_cached(url)
+                if cached is None:
+                    urls_to_fetch.append(url)
+                    continue
+                results.append(cached)
                 if progress_callback:
                     progress_callback(1)
         else:
             urls_to_fetch = urls
 
-        # Fetch remaining URLs in parallel
+        # Fetch remaining URLs in parallel. Request spacing, if configured, is
+        # done by the shared rate limiter inside the workers.
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            # Submit all tasks
-            future_to_url = {
-                executor.submit(self.scrape_url, url, use_cache): url
+            futures = [
+                executor.submit(self._fetch_and_cache, url, use_cache)
                 for url in urls_to_fetch
-            }
+            ]
 
-            # Process completed tasks
-            for future in as_completed(future_to_url):
-                result = future.result()
-                results.append(result)
+            for future in as_completed(futures):
+                results.append(future.result())
 
                 if progress_callback:
                     progress_callback(1)
-
-                # Rate limiting
-                time.sleep(self.config.delay_between_requests)
 
         return results
 

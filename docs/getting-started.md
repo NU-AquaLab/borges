@@ -114,5 +114,14 @@ The main settings in `config.yaml`:
 | `api.llm.request_delay` / `retry_delay` | `0` / `30` s | Rate limiting |
 | `scraping.html.max_workers` / `timeout` | `100` / `30` s | Redirect scraping parallelism |
 | `scraping.favicon.max_workers` | `50` | Favicon download parallelism |
+| `scraping.*.delay_between_requests` | `0` s | Minimum spacing between request starts, across all workers |
+| `scraping.*.failure_cache_max_age_days` | `7` | How long failed lookups are remembered (see below) |
 | `peeringdb_asn_exclusions`, blocklists | see file | Known false organizational bridges |
 | `processing.merge_guard.enabled` | `false` | Guard against false merges (brand check, bridge guard); see [evaluation](merge-guard-evaluation.md) |
+
+Both scrapers remember failures: a website that could not be reached, or a favicon that
+failed or was not a valid image, is stored as a `*.redirect-failed` file in
+`data/raw/html_cache` or a `*.favicon-failed` file in `data/raw/favicon_cache`. A rerun
+within `failure_cache_max_age_days` reports the same error without contacting the host
+again. To force a refetch, set `failure_cache_max_age_days: 0` or delete those files;
+`borges favicon download --fresh` also ignores them.

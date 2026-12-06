@@ -6,6 +6,21 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
 
 ## [Unreleased]
 
+### Changed
+
+- Faster `redirect_scraping` and `favicon_download`. Both scrapers slept 0.1 s per
+  collected result, which never throttled the workers but put a floor of 0.1 s per
+  website on each stage (about 43 and 32 minutes on a full run); the sleep is gone.
+  `scraping.html.delay_between_requests` now spaces request starts across all workers
+  and defaults to `0`, the request rate the workers already had; the favicon scraper
+  gets the same setting. The shared HTTP session keeps one pooled connection per worker.
+- Failed lookups are cached: unreachable websites and failed or invalid favicons are
+  recorded on disk (`*.redirect-failed`, `*.favicon-failed`) and a rerun reports the
+  same error without contacting the host again. New setting
+  `scraping.{html,favicon}.failure_cache_max_age_days` (default `7`; `0` refetches every
+  failure). The first run gives the same results as before; a rerun within that window
+  no longer retries hosts that failed.
+
 ## [1.2.0] - 2026-11-03
 
 ### Added
