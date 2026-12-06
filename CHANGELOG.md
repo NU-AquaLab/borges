@@ -6,8 +6,27 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
 
 ## [Unreleased]
 
+### Added
+
+- `borges --model NAME` (or `BORGES_MODEL`) replaces `api.llm.model` for one command,
+  after any `--llm` profile. `scripts/check_llm_backend.py --model NAME` tries a model
+  before a full run.
+- `api.llm.input_price_per_mtok` and `output_price_per_mtok` set the price used for
+  the `as_detection` cost estimate. Without them only `gpt-4o-mini` has an estimate;
+  other models report 0 instead of `gpt-4o-mini`'s price.
+
 ### Changed
 
+- OpenAI shuts down `gpt-4o-mini`, the paper's model, on 14 January 2027. The README
+  and documentation say so and explain how to choose another model. The default model
+  is still `gpt-4o-mini`.
+- `api.llm.vision_model` defaults to `api.llm.model`, so changing the model is one
+  setting. The shipped `config.yaml` no longer sets it; set it only when the text model
+  does not accept images.
+- When the provider does not serve the model (HTTP 404, `model_not_found`, a retired
+  model) or the model rejects a setting such as `temperature`, the pipeline stops at
+  once with a message that names the model and how to change it, instead of recording
+  an empty answer for every AS. Like a used-up quota, the stage is not checkpointed.
 - Faster `redirect_scraping` and `favicon_download`. Both scrapers slept 0.1 s per
   collected result, which never throttled the workers but put a floor of 0.1 s per
   website on each stage (about 43 and 32 minutes on a full run); the sleep is gone.
@@ -49,14 +68,55 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   run went on (from 0.8 ms to about 400 ms per request at 20,000 domains), and most of
   the stage's 2 h 13 min was spent there. Each worker thread now has its own session
   and each website starts with an empty jar. Its connections are closed when the
-  website is done, so open sockets stay at about one per worker. Cookies set along a site's own redirect
-  chain, and between its HEAD and GET requests, are still sent, so redirects that need
-  a cookie resolve as before. The difference: a host reached again from another
-  website's URL no longer sees cookies from the earlier visit, so a redirect that
-  depended on them can end at a different final URL. Listed here because the final
-  URL feeds the redirect and favicon groupings; which earlier visits happened to share
-  a jar used to depend on thread timing, so those results were not reproducible
-  anyway.
+  website is done, so open sockets stay at about one per worker. Cookies set along a
+  site's own redirect chain, and between its HEAD and GET requests, are still sent, so
+  redirects that need a cookie resolve as before. The difference: a host reached again
+  from another website's URL no longer sees cookies from the earlier visit, so a
+  redirect that depended on them can end at a different final URL. Listed here because
+  the final URL feeds the redirect and favicon groupings; which earlier visits happened
+  to share a jar used to depend on thread timing, so those results were not
+  reproducible anyway.
+
+## [1.3.0] - 2026-11-18
+
+### Added
+
+- Cloudflare Workers AI as an LLM backend, with no GPU: profile
+  `docs/llm-backends/workers-ai.yaml` (GLM-4.7-Flash for `as_detection`, Llama 4 Scout
+  for `favicon_analysis`) and a section in `docs/local-llm.md`. The account ID and API
+  token come from `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`.
+- `borges --llm PROFILE` (or `BORGES_LLM`) replaces `api.llm` with a profile for that
+  command: a shipped one by name (`workers-ai`, `ollama`, `vllm-qwen3`, ...) or a YAML
+  file. No need to copy a profile into `config.yaml` by hand. The shipped profiles are
+  now included in the wheel.
+- `scripts/check_llm_backend.py` sends a few real requests to the configured backend
+  (or a profile given with `--llm`) and shows the answers, before a full run. It fails
+  only when the backend does not work; siblings that differ from the expected ones are
+  a warning about the model.
+- `.env.template` and the `.env` written by `borges init` list the Workers AI
+  variables.
+- The README and getting-started guide list every LLM backend (OpenAI, Ollama, vLLM,
+  Cloudflare Workers AI, other OpenAI-compatible servers, or skipping the LLM stages),
+  with where each runs, how to select it and what it costs.
+
+### Changed
+
+- When the provider's daily quota is used up (Workers AI error 3036), the pipeline stops
+  at once with a clear message instead of recording empty answers. The stage is not
+  checkpointed; a rerun after the reset requests only the answers missing from
+  `cache_dir`.
+- A setting that uses an unset `${VAR}` in `api.llm.base_url`, or a missing Workers AI
+  token, fails early and names the variable.
+
+### Changed (results)
+
+- `as_detection` accepts a bare list of ASNs (`[64497, 64498]`) or `null` as the
+  model's answer, besides `{"ASs": [...]}`. The prompt's own examples show bare lists,
+  and GLM-4.7-Flash on Workers AI answers that way. A bare list used to fail
+  (`'list' object has no attribute 'get'`) and record no LLM siblings for that ASN; it
+  now records them, after the usual check that each number appears in the text. A
+  `null` answer was already read as no siblings. Answers in the requested format are
+  read as before.
 
 ## [1.2.0] - 2026-11-03
 

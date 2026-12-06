@@ -25,6 +25,100 @@ from .logging import get_logger
 logger = get_logger(__name__)
 
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
+_UNSET_VARIABLE = re.compile(r"\$\{([^}:]+)\}")
+
+# Cloudflare Workers AI, see docs/local-llm.md
+WORKERS_AI_HOST = "api.cloudflare.com"
+# Workers AI error 3036 (HTTP 429): the free daily neuron allocation is used up
+_QUOTA_ERROR = re.compile(r"daily free allocation|\b3036\b", re.IGNORECASE)
+
+
+class LLMStopError(RuntimeError):
+    """Every request would fail the same way: stop the run instead of recording
+    empty answers.
+
+    The stage is not saved, so a rerun after the cause is fixed asks again only
+    what is not in ``cache_dir``.
+    """
+
+
+class LLMQuotaExceeded(LLMStopError):
+    """The provider's daily quota is used up: retrying today cannot succeed.
+
+    Raised instead of returning failed answers, so the pipeline stops before
+    the stage is saved and a later rerun asks again only what is not cached.
+    """
+
+
+class LLMModelUnavailable(LLMStopError):
+    """The provider does not serve the configured model, or rejects one of its
+    settings (for example ``temperature``), so every request would fail.
+    """
+
+
+# Models whose shutdown date is known, with the date, for the error message
+RETIRED_MODELS = {
+    "gpt-4o-mini": "OpenAI shuts down gpt-4o-mini on 14 January 2027",
+    "gpt-4o-mini-2024-07-18": "OpenAI shuts down gpt-4o-mini on 14 January 2027",
+}
+# A 404 or one of these says the model itself is the problem, not the request
+_MODEL_GONE = re.compile(
+    r"model.{0,80}\b(does not exist|not found|deprecated|decommissioned|retired|"
+    r"no longer (available|supported))",
+    re.IGNORECASE | re.DOTALL,
+)
+# The model refuses a setting that every request carries
+_REJECTED_SETTING_CODES = {"unsupported_value", "unsupported_parameter"}
+
+
+def is_model_unavailable(error: Exception) -> bool:
+    """True if ``error`` says the model is not served or rejects a setting.
+
+    Covers OpenAI (``model_not_found``, a retired model, ``temperature`` not
+    supported by a reasoning model), vLLM and Ollama (HTTP 404 for an unknown
+    model). A rate limit or a server error is not.
+    """
+    status = getattr(error, "status_code", None)
+    code = getattr(error, "code", None)
+    if status == 404 or code == "model_not_found":
+        return True
+    if code in _REJECTED_SETTING_CODES:
+        return True
+    if status is not None and status not in (400, 403, 404):
+        return False
+    return bool(_MODEL_GONE.search(error_text(error)))
+
+
+def is_quota_exhausted(error: Exception) -> bool:
+    """True if ``error`` says the daily quota is used up (not a short rate limit).
+
+    Workers AI answers HTTP 429 with error code 3036 when the free plan's daily
+    neurons run out, and HTTP 429 with code 3040 when it is only busy.
+    """
+    status = getattr(error, "status_code", None)
+    if status is not None and status != 429:
+        return False
+    return bool(_QUOTA_ERROR.search(error_text(error)))
+
+
+def error_text(error: Exception) -> str:
+    """The error message plus the response body, if the error carries one.
+
+    The OpenAI SDK puts only an OpenAI-style ``error`` field in the message;
+    Cloudflare's ``errors`` list is only in ``error.body``.
+    """
+    body = getattr(error, "body", None)
+    if body is None:
+        return str(error)
+    return f"{error} {json.dumps(body, default=str)}"
+
+
+def _unset_variable(value: Optional[str]) -> Optional[str]:
+    """Name of a ``${VAR}`` left in a setting because VAR is not set."""
+    if not value:
+        return None
+    match = _UNSET_VARIABLE.search(value)
+    return match.group(1) if match else None
 
 
 def strip_reasoning(text: str) -> str:
@@ -71,6 +165,7 @@ class LLMClient:
         )
         self.base_url = llm_config.base_url
         self.api_key = api_key or llm_config.api_key
+        self._check_environment()
         # Local servers ignore the key, but the OpenAI SDK insists on one
         if self.base_url and (not self.api_key or self.api_key.startswith("${")):
             self.api_key = "unused"
@@ -87,6 +182,10 @@ class LLMClient:
         self.request_delay = llm_config.request_delay
         self.retry_delay = llm_config.retry_delay
 
+        # Set once retrying cannot help (quota used up, model unavailable);
+        # later requests fail at once
+        self._stop_error: Optional[LLMStopError] = None
+
         # Initialize LLM
         self.llm = self._create_llm()
 
@@ -98,6 +197,67 @@ class LLMClient:
         self.cache_hits = 0
         self.total_seconds = 0.0
         self.last_request_time = 0.0
+
+    def _check_environment(self) -> None:
+        """Fail early, naming the variable, when a setting uses an unset one.
+
+        Raises:
+            ValueError: If ``base_url`` uses an unset ``${VAR}``, or the key
+                for Workers AI is missing
+        """
+        variable = _unset_variable(self.base_url)
+        if variable:
+            raise ValueError(
+                f"api.llm.base_url uses ${{{variable}}}, but {variable} "
+                "is not set in the environment"
+            )
+        if self.base_url and WORKERS_AI_HOST in self.base_url:
+            variable = _unset_variable(self.api_key)
+            if not self.api_key or variable:
+                raise ValueError(
+                    "Workers AI needs an API token in api.llm.api_key"
+                    + (f": set {variable} in the environment" if variable else "")
+                )
+
+    def _quota_exceeded(self, error: Exception) -> LLMQuotaExceeded:
+        """The error to raise, with what a rerun will and will not repeat."""
+        if self.cache_dir:
+            kept = (
+                f"Answers received so far are cached in {self.cache_dir} and "
+                "will not be requested again."
+            )
+        else:
+            kept = "Set api.llm.cache_dir to keep answers between runs."
+        return LLMQuotaExceeded(
+            "The LLM provider's daily quota is used up (Workers AI free plan: "
+            "10,000 neurons a day, reset at 00:00 UTC). The pipeline stopped "
+            f"without saving this stage; run it again after the reset. {kept} "
+            f"Provider error: {error_text(error)}"
+        )
+
+    def _model_unavailable(self, error: Exception) -> LLMModelUnavailable:
+        """The error to raise, saying which model failed and how to change it."""
+        retired = RETIRED_MODELS.get(self.model)
+        param = getattr(error, "param", None)
+        if retired:
+            cause = f"{retired}."
+        elif getattr(error, "code", None) in _REJECTED_SETTING_CODES:
+            cause = (
+                f"The model rejects the setting {param or 'in the error below'}: "
+                "change it in api.llm, or choose another model."
+            )
+        else:
+            cause = (
+                "The server does not serve it (check api.llm.model and "
+                "api.llm.base_url), or this key has no access to it."
+            )
+        return LLMModelUnavailable(
+            f"The LLM model '{self.model}' cannot be used. {cause} Choose a model "
+            "with `borges --model NAME ...` or api.llm.model (and "
+            "api.llm.vision_model for favicons) in config.yaml; see the README, "
+            "'Choosing a model'. The pipeline stopped without saving this stage. "
+            f"Provider error: {error_text(error)}"
+        )
 
     def _create_llm(self) -> BaseChatModel:
         """Create LLM instance.
@@ -179,6 +339,9 @@ class LLMClient:
                 self.cache_hits += 1
             return AIMessage(content=cached["content"])
 
+        if self._stop_error is not None:
+            raise self._stop_error
+
         self._wait_turn()
 
         logger.info("Invoking LLM", model=self.model, message_count=len(messages))
@@ -210,7 +373,20 @@ class LLMClient:
             return response
 
         except Exception as e:
-            logger.error("LLM invocation failed", model=self.model, error=str(e))
+            logger.error("LLM invocation failed", model=self.model, error=error_text(e))
+
+            # Retrying cannot help until the quota resets or the model is
+            # changed: stop the whole run
+            stop = None
+            if is_quota_exhausted(e):
+                stop = self._quota_exceeded
+            elif is_model_unavailable(e):
+                stop = self._model_unavailable
+            if stop is not None:
+                with self._lock:
+                    if self._stop_error is None:
+                        self._stop_error = stop(e)
+                raise self._stop_error from e
 
             # If it's a rate limit error, wait longer before retrying
             if "429" in str(e) or "rate limit" in str(e).lower():
@@ -248,6 +424,11 @@ class LLMClient:
 
         Returns:
             List of LLM responses, in input order
+
+        Raises:
+            LLMStopError: If the daily quota ran out or the model cannot be
+                used, even with ``return_exceptions``. Earlier answers are kept
+                in ``cache_dir``.
         """
         workers = max(1, max_concurrency or self.max_concurrency)
 
@@ -269,6 +450,9 @@ class LLMClient:
         else:
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 responses = list(pool.map(call, message_batches))
+
+        if self._stop_error is not None:
+            raise self._stop_error
 
         logger.info(
             "Batch LLM invocation complete",
@@ -326,6 +510,6 @@ def create_llm_client(use_vision: bool = False, **kwargs) -> LLMClient:
 
     # Use vision model if requested
     if use_vision:
-        kwargs.setdefault("model", config.api.llm.vision_model)
+        kwargs.setdefault("model", config.api.llm.vision_model or config.api.llm.model)
 
     return LLMClient(**kwargs)
