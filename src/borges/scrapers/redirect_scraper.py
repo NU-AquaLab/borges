@@ -6,11 +6,16 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import requests
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import wait_exponential
 
 from ..config import get_config
 from ..models import WebsiteInfo
-from ._http import FailureCache, RequestRateLimiter, mount_connection_pool
+from ._http import (
+    FailureCache,
+    RequestRateLimiter,
+    call_with_retries,
+    mount_connection_pool,
+)
 
 
 class RedirectScraper:
@@ -37,6 +42,10 @@ class RedirectScraper:
         self._rate_limiter = RequestRateLimiter(self.config.delay_between_requests)
         # Failed lookups, so reruns do not wait for dead hosts again
         self._failures = FailureCache(self.config.failure_cache_max_age_days)
+        # (connect, read) timeouts: an unreachable host fails after the first
+        self._timeout = (self.config.connect_timeout, self.config.timeout)
+        # Wait between attempts after a transient error
+        self._retry_wait = wait_exponential(multiplier=1, min=4, max=10)
 
     def _ensure_pool(self, max_workers: int) -> None:
         """Make the connection pool at least as large as the worker count."""
@@ -110,11 +119,12 @@ class RedirectScraper:
         with open(cache_path, "wb") as f:
             pickle.dump(data, f)
 
-    @retry(
-        stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=4, max=10)
-    )
     def _fetch_redirects(self, url: str) -> Tuple[str, List[str], str]:
         """Fetch URL redirects without downloading content.
+
+        Transient errors (connection reset, read timeout, HTTP 429 and 5xx)
+        are retried up to ``retry_attempts`` attempts in total; others fail
+        at once.
 
         Args:
             url: URL to fetch
@@ -122,11 +132,18 @@ class RedirectScraper:
         Returns:
             Tuple of (original_url, redirects, final_url)
         """
+        return call_with_retries(
+            self._fetch_redirects_once,
+            url,
+            attempts=self.config.retry_attempts,
+            wait=self._retry_wait,
+        )
+
+    def _fetch_redirects_once(self, url: str) -> Tuple[str, List[str], str]:
+        """Make one attempt at fetching the redirects of URL."""
         # Use HEAD request to avoid downloading content
         self._rate_limiter.wait()
-        response = self.session.head(
-            url, timeout=self.config.timeout, allow_redirects=True
-        )
+        response = self.session.head(url, timeout=self._timeout, allow_redirects=True)
 
         # If HEAD fails, fall back to GET with stream=True
         if response.status_code >= 400:
@@ -134,7 +151,7 @@ class RedirectScraper:
             self._rate_limiter.wait()
             response = self.session.get(
                 url,
-                timeout=self.config.timeout,
+                timeout=self._timeout,
                 allow_redirects=True,
                 stream=True,  # Don't download the body
             )

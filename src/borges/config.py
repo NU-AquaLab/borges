@@ -138,8 +138,12 @@ class ScrapingConfig(BaseModel):
         """HTML scraping configuration."""
 
         max_workers: int = 100
-        timeout: int = 30
+        # Read timeout in seconds
+        timeout: float = 30
+        # Seconds to establish a connection; slower hosts count as failed
+        connect_timeout: float = 10
         user_agent: str = "Borges AS Inference 1.0"
+        # Attempts in total; only transient errors are retried
         retry_attempts: int = 3
         # Minimum seconds between request starts, across all workers (0 = off)
         delay_between_requests: float = 0.0
@@ -157,6 +161,10 @@ class ScrapingConfig(BaseModel):
             "fallback_opts": "TYPE,SIZE,URL",
             "size": 16,
         }
+        # Read and connect timeouts in seconds
+        timeout: float = 30
+        connect_timeout: float = 10
+        # Attempts in total; only transient errors are retried
         retry_attempts: int = 3
         # Minimum seconds between request starts, across all workers (0 = off)
         delay_between_requests: float = 0.0

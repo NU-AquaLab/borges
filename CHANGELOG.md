@@ -20,6 +20,23 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   `scraping.{html,favicon}.failure_cache_max_age_days` (default `7`; `0` refetches every
   failure). The first run gives the same results as before; a rerun within that window
   no longer retries hosts that failed.
+- Scraper errors are reported as the underlying exception (for example
+  `404 Client Error: ...`) instead of tenacity's `RetryError[...]` wrapper.
+
+### Changed (results)
+
+- The scraper timeout is split into connect and read. New setting
+  `scraping.{html,favicon}.connect_timeout`, default `10` s; `timeout` (read) stays
+  `30` s. A website that does not accept a connection within 10 s is now recorded as
+  failed, so it gets no final URL and no favicon and cannot group its AS with others
+  through redirects or favicons; before, it had 30 s on each of three attempts. Set
+  `connect_timeout: 30` to give such hosts 30 s again (on one attempt, see below).
+- Only transient errors are retried: connection reset, read timeout, HTTP 429 and 5xx.
+  DNS failures, refused connections, connect timeouts, TLS certificate errors and other
+  HTTP 4xx fail on the first attempt (they used to be retried three times with 4-10 s
+  waits, which cost about 98 s per dead host). `retry_attempts` is now honored as the
+  total number of attempts instead of a hard-coded 3. A host that failed on the first
+  attempt but would have answered a few seconds later is now recorded as failed.
 
 ## [1.2.0] - 2026-11-03
 

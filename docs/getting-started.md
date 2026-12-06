@@ -113,6 +113,8 @@ The main settings in `config.yaml`:
 | `api.llm.base_url` | *(unset: OpenAI)* | Any OpenAI-compatible endpoint |
 | `api.llm.request_delay` / `retry_delay` | `0` / `30` s | Rate limiting |
 | `scraping.html.max_workers` / `timeout` | `100` / `30` s | Redirect scraping parallelism |
+| `scraping.*.connect_timeout` | `10` s | Time to establish a connection; slower hosts count as failed |
+| `scraping.*.retry_attempts` | `3` | Attempts in total; only transient errors (reset, read timeout, HTTP 429/5xx) are retried |
 | `scraping.favicon.max_workers` | `50` | Favicon download parallelism |
 | `scraping.*.delay_between_requests` | `0` s | Minimum spacing between request starts, across all workers |
 | `scraping.*.failure_cache_max_age_days` | `7` | How long failed lookups are remembered (see below) |

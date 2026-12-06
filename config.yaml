@@ -30,8 +30,12 @@ api:
 scraping:
   html:
     max_workers: 100
-    timeout: 30
+    timeout: 30          # read timeout, seconds
+    connect_timeout: 10  # hosts that do not accept a connection by then count as failed
     user_agent: "Borges AS Inference 1.0"
+    # Attempts in total. Only transient errors are retried (connection reset,
+    # read timeout, HTTP 429 and 5xx); DNS failures, refused connections, TLS
+    # errors and other HTTP 4xx fail at once.
     retry_attempts: 3
     # Minimum seconds between request starts across all workers; 0 = no limit.
     # (The former 0.1 s sleep ran once per collected result and never throttled
@@ -49,7 +53,9 @@ scraping:
       type: FAVICON
       fallback_opts: TYPE,SIZE,URL
       size: 64
-    retry_attempts: 3
+    timeout: 30
+    connect_timeout: 10
+    retry_attempts: 3  # attempts in total, transient errors only
     # All favicon requests go to one host; set e.g. 0.05 to space them out.
     delay_between_requests: 0
     # Failed or invalid favicons are remembered for this many days. 0 refetches

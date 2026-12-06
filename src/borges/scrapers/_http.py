@@ -1,14 +1,19 @@
 """Helpers shared by the scrapers: request spacing, pooled sessions, failure cache."""
 
+import http.client
 import json
 import logging
+import socket
+import ssl
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Callable, Iterator, Optional
 
 import requests
 from requests.adapters import HTTPAdapter
+from tenacity import Retrying, retry_if_exception, stop_after_attempt
+from urllib3.exceptions import NameResolutionError, ProtocolError
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +54,83 @@ def mount_connection_pool(session: requests.Session, pool_size: int) -> None:
     adapter = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size)
     session.mount("http://", adapter)
     session.mount("https://", adapter)
+
+
+def _exception_chain(exc: BaseException) -> Iterator[BaseException]:
+    """Yield ``exc`` and every exception it wraps (requests and urllib3 nest them)."""
+    seen = set()
+    stack = [exc]
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        yield current
+        wrapped = [
+            current.__cause__,
+            current.__context__,
+            getattr(current, "reason", None),
+        ]
+        wrapped.extend(current.args)
+        stack.extend(e for e in wrapped if isinstance(e, BaseException))
+
+
+# Errors that will fail the same way on a retry
+_PERMANENT_CAUSES = (
+    socket.gaierror,  # DNS resolution failed
+    NameResolutionError,
+    ConnectionRefusedError,
+    ssl.SSLError,  # includes certificate errors
+    ssl.CertificateError,
+)
+# A connection that broke mid-request; worth another try
+_TRANSIENT_CAUSES = (
+    ConnectionResetError,
+    ConnectionAbortedError,
+    BrokenPipeError,
+    http.client.RemoteDisconnected,
+    ProtocolError,
+)
+
+
+def is_transient(exc: BaseException) -> bool:
+    """Return True if a failed request is worth retrying.
+
+    Retried: connection reset or aborted, read timeout, HTTP 429 and 5xx.
+    Not retried: DNS failure, connection refused, connect timeout, TLS errors,
+    other HTTP 4xx and anything else.
+    """
+    if isinstance(exc, requests.HTTPError):
+        status = exc.response.status_code if exc.response is not None else None
+        return status is not None and (status == 429 or 500 <= status <= 599)
+    if isinstance(
+        exc, (requests.ReadTimeout, requests.exceptions.ChunkedEncodingError)
+    ):
+        return True
+    if isinstance(exc, (requests.ConnectTimeout, requests.exceptions.SSLError)):
+        return False
+    if isinstance(exc, requests.ConnectionError):
+        chain = list(_exception_chain(exc))
+        if any(isinstance(e, _PERMANENT_CAUSES) for e in chain):
+            return False
+        return any(isinstance(e, _TRANSIENT_CAUSES) for e in chain)
+    return False
+
+
+def call_with_retries(
+    func: Callable[..., Any], *args: Any, attempts: int, wait: Any
+) -> Any:
+    """Call ``func`` up to ``attempts`` times, retrying only transient errors.
+
+    The last error is re-raised unchanged.
+    """
+    retrying = Retrying(
+        stop=stop_after_attempt(max(1, int(attempts))),
+        wait=wait,
+        retry=retry_if_exception(is_transient),
+        reraise=True,
+    )
+    return retrying(func, *args)
 
 
 class FailureCache:

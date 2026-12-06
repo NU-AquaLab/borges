@@ -4,6 +4,8 @@ No test reaches the network: every request goes to 127.0.0.1.
 """
 
 import json
+import socket
+import ssl
 import threading
 import time
 from collections import Counter
@@ -12,14 +14,17 @@ from io import BytesIO
 from unittest import mock
 
 import pytest
+import requests
 import yaml
 from PIL import Image
+from tenacity import wait_none
+from urllib3.exceptions import MaxRetryError, NameResolutionError, ProtocolError
 
 import borges.config as config_module
 from borges.config import load_config, set_config
 from borges.resources import default_config_path
 from borges.scrapers import FaviconScraper, RedirectScraper
-from borges.scrapers._http import RequestRateLimiter
+from borges.scrapers._http import RequestRateLimiter, is_transient
 
 
 def _png() -> bytes:
@@ -38,7 +43,8 @@ class FakeServer:
         /ok/<x>          200
         /redirect/<x>    301 to /ok/<x>
         /status/<code>   that status code
-        /flaky/<x>       503 on the first request for <x>, then 200
+        /flaky/<x>       HEAD always 503; GET 503 the first time, then 200
+        /slow/<x>        200 after 0.5 s
         /favicon?...     PNG, or garbage if the url parameter contains "bad"
     """
 
@@ -55,7 +61,6 @@ class FakeServer:
                 path = self.path
                 with server.lock:
                     server.counts[(self.command, path)] += 1
-                    seen = sum(n for (_, p), n in server.counts.items() if p == path)
                 status, headers, body = 200, {}, b"ok"
                 if path.startswith("/redirect/"):
                     status = 301
@@ -63,8 +68,15 @@ class FakeServer:
                 elif path.startswith("/status/"):
                     status = int(path.split("/")[2])
                 elif path.startswith("/flaky/"):
-                    status = 503 if seen == 1 else 200
+                    gets = server.counts[("GET", path)]
+                    status = 200 if self.command == "GET" and gets > 1 else 503
+                elif path.startswith("/slow/"):
+                    time.sleep(0.5)
                 elif path.startswith("/favicon"):
+                    if "missing" in path:
+                        status = 404
+                    elif "unavailable" in path:
+                        status = 503
                     body = b"not an image" if "bad" in path else PNG
                 self.send_response(status)
                 for key, value in headers.items():
@@ -133,12 +145,14 @@ def configure(tmp_path, server):
 def _redirect_scraper(cache_dir):
     scraper = RedirectScraper(cache_dir=cache_dir)
     scraper.session.trust_env = False  # never use a proxy from the environment
+    scraper._retry_wait = wait_none()  # no 4-10 s pauses between attempts
     return scraper
 
 
 def _favicon_scraper(cache_dir):
     scraper = FaviconScraper(cache_dir=cache_dir)
     scraper.session.trust_env = False
+    scraper._retry_wait = wait_none()
     return scraper
 
 
@@ -459,3 +473,129 @@ def test_favicon_failure_cache_expires_and_force_fresh_ignores_it(
     _age_failures(cache_dir, "*.favicon-failed", days=8)
     _favicon_scraper(cache_dir).scrape_favicons([bad])
     assert server.total() == n + 2
+
+
+# --- timeouts and retries -----------------------------------------------------
+
+
+def test_timeout_is_split_into_connect_and_read(configure, tmp_path):
+    configure(html={"timeout": 30, "connect_timeout": 10})
+    scraper = _redirect_scraper(tmp_path / "cache")
+    response = mock.Mock(status_code=200, history=[], url="https://example.org/")
+    with mock.patch.object(scraper.session, "head", return_value=response) as head:
+        scraper._fetch_redirects("https://example.org/")
+    assert head.call_args.kwargs["timeout"] == (10, 30)
+
+    favicons = _favicon_scraper(tmp_path / "favicons")
+    assert favicons._timeout == (10, 30)
+
+
+def test_404_is_fetched_once(configure, server, tmp_path):
+    scraper = _redirect_scraper(tmp_path / "cache")
+    result = scraper.scrape_url(f"{server.url}/status/404")
+    assert "404" in result.error
+    # HEAD, then the GET fallback, and no retry
+    assert server.counts[("HEAD", "/status/404")] == 1
+    assert server.counts[("GET", "/status/404")] == 1
+
+
+def test_503_is_retried(configure, server, tmp_path):
+    scraper = _redirect_scraper(tmp_path / "cache")
+    result = scraper.scrape_url(f"{server.url}/flaky/x")
+    assert result.error is None
+    assert str(result.final_url) == f"{server.url}/flaky/x"
+    # attempt 1: HEAD 503, GET 503; attempt 2: HEAD 503, GET 200
+    assert server.counts[("GET", "/flaky/x")] == 2
+
+
+def test_persistent_503_honors_retry_attempts(configure, server, tmp_path):
+    configure(html={"retry_attempts": 2})
+    scraper = _redirect_scraper(tmp_path / "cache")
+    result = scraper.scrape_url(f"{server.url}/status/503")
+    assert "503" in result.error
+    assert server.counts[("GET", "/status/503")] == 2
+
+
+def test_429_is_retried(configure, server, tmp_path):
+    configure(html={"retry_attempts": 3})
+    scraper = _redirect_scraper(tmp_path / "cache")
+    scraper.scrape_url(f"{server.url}/status/429")
+    assert server.counts[("GET", "/status/429")] == 3
+
+
+def test_connection_refused_is_not_retried(configure, tmp_path):
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()  # nothing listens on this port now
+
+    scraper = _redirect_scraper(tmp_path / "cache")
+    calls = []
+    original = scraper._fetch_redirects_once
+
+    def counting(url):
+        calls.append(url)
+        return original(url)
+
+    with mock.patch.object(scraper, "_fetch_redirects_once", side_effect=counting):
+        result = scraper.scrape_url(f"http://127.0.0.1:{port}/")
+    assert result.error
+    assert len(calls) == 1
+
+
+def test_read_timeout_is_retried(configure, server, tmp_path):
+    configure(html={"timeout": 0.1, "retry_attempts": 2})
+    scraper = _redirect_scraper(tmp_path / "cache")
+    result = scraper.scrape_url(f"{server.url}/slow/a")
+    assert result.error
+    assert server.counts[("HEAD", "/slow/a")] == 2
+
+
+def test_favicon_404_is_fetched_once_and_503_retried(configure, server, tmp_path):
+    configure(favicon={"retry_attempts": 3})
+    scraper = _favicon_scraper(tmp_path / "favicons")
+    assert scraper.scrape_favicons(["https://missing.example/"]) == {}
+    assert server.total() == 1
+    assert scraper.scrape_favicons(["https://unavailable.example/"]) == {}
+    assert server.total() == 1 + 3
+
+
+def _connection_error(cause):
+    return requests.ConnectionError(MaxRetryError(None, "http://x/", cause))
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        _connection_error(
+            NameResolutionError("x", None, socket.gaierror(-2, "Name unknown"))
+        ),
+        _connection_error(ConnectionRefusedError(111, "Connection refused")),
+        requests.exceptions.SSLError(ssl.SSLCertVerificationError("bad cert")),
+        requests.ConnectTimeout("connect timed out"),
+        requests.HTTPError(response=mock.Mock(status_code=404)),
+        requests.HTTPError(response=mock.Mock(status_code=403)),
+        requests.exceptions.InvalidURL("nope"),
+        ValueError("other"),
+    ],
+    ids=["dns", "refused", "tls", "connect-timeout", "404", "403", "invalid", "other"],
+)
+def test_permanent_errors_are_not_transient(exc):
+    assert not is_transient(exc)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        requests.ConnectionError(
+            ProtocolError("Connection aborted.", ConnectionResetError(104, "reset"))
+        ),
+        requests.ReadTimeout("read timed out"),
+        requests.HTTPError(response=mock.Mock(status_code=429)),
+        requests.HTTPError(response=mock.Mock(status_code=500)),
+        requests.HTTPError(response=mock.Mock(status_code=503)),
+    ],
+    ids=["reset", "read-timeout", "429", "500", "503"],
+)
+def test_transient_errors_are_retried(exc):
+    assert is_transient(exc)

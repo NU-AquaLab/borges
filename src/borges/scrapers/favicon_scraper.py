@@ -8,10 +8,15 @@ from typing import Dict, List, Optional, Tuple
 import requests
 from PIL import Image
 from io import BytesIO
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import wait_exponential
 
 from ..config import get_config
-from ._http import FailureCache, RequestRateLimiter, mount_connection_pool
+from ._http import (
+    FailureCache,
+    RequestRateLimiter,
+    call_with_retries,
+    mount_connection_pool,
+)
 
 
 class FaviconScraper:
@@ -37,6 +42,9 @@ class FaviconScraper:
         self._rate_limiter = RequestRateLimiter(self.config.delay_between_requests)
         # Favicons that failed or were not valid images
         self._failures = FailureCache(self.config.failure_cache_max_age_days)
+        self._timeout = (self.config.connect_timeout, self.config.timeout)
+        # Wait between attempts after a transient error
+        self._retry_wait = wait_exponential(multiplier=1, min=4, max=10)
 
     def _ensure_pool(self, max_workers: int) -> None:
         """Make the connection pool at least as large as the worker count."""
@@ -154,11 +162,8 @@ class FaviconScraper:
         query_string = "&".join(query_parts)
         return f"{self.config.google_favicon_api}?{query_string}"
 
-    @retry(
-        stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=4, max=10)
-    )
     def _fetch_favicon(self, url: str) -> bytes:
-        """Fetch favicon with retry logic.
+        """Fetch favicon, retrying transient errors only.
 
         Args:
             url: Website URL
@@ -166,9 +171,18 @@ class FaviconScraper:
         Returns:
             Favicon bytes
         """
+        return call_with_retries(
+            self._fetch_favicon_once,
+            url,
+            attempts=self.config.retry_attempts,
+            wait=self._retry_wait,
+        )
+
+    def _fetch_favicon_once(self, url: str) -> bytes:
+        """Make one attempt at downloading the favicon of URL."""
         favicon_url = self._get_favicon_url(url)
         self._rate_limiter.wait()
-        response = self.session.get(favicon_url, timeout=30)
+        response = self.session.get(favicon_url, timeout=self._timeout)
         response.raise_for_status()
         return response.content
 
