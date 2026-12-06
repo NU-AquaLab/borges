@@ -1,5 +1,6 @@
 """Helpers shared by the scrapers: request spacing, pooled sessions, failure cache."""
 
+import errno
 import http.client
 import json
 import logging
@@ -117,6 +118,15 @@ def is_transient(exc: BaseException) -> bool:
     return False
 
 
+def is_out_of_file_descriptors(exc: BaseException) -> bool:
+    """Return True if ``exc`` comes from this machine running out of file
+    descriptors (EMFILE/ENFILE), not from the remote site."""
+    return any(
+        isinstance(e, OSError) and e.errno in (errno.EMFILE, errno.ENFILE)
+        for e in _exception_chain(exc)
+    )
+
+
 def call_with_retries(
     func: Callable[..., Any], *args: Any, attempts: int, wait: Any
 ) -> Any:
@@ -144,6 +154,8 @@ class FailureCache:
 
     def __init__(self, max_age_days: float):
         self.max_age_seconds = float(max_age_days) * 86400.0
+        self._warned_lock = threading.Lock()
+        self._warned_fd = False
 
     def load(self, path: Path) -> Optional[str]:
         """Return the cached error for ``path``, or None if absent or expired."""
@@ -174,6 +186,25 @@ class FailureCache:
             path.write_text(json.dumps(record), encoding="utf-8")
         except OSError as e:
             logger.debug("Could not record failure of %s: %s", url, e)
+
+    def save_exception(self, path: Path, url: str, exc: BaseException) -> None:
+        """Record that ``url`` failed with ``exc``, unless the failure is local.
+
+        Running out of file descriptors says nothing about the site, so it is
+        never cached; one warning per scraper tells the user what to change.
+        """
+        if is_out_of_file_descriptors(exc):
+            with self._warned_lock:
+                warn, self._warned_fd = not self._warned_fd, True
+            if warn:
+                logger.warning(
+                    "Out of file descriptors (%s). Requests are failing locally; "
+                    "these failures are not cached. Lower scraping.*.max_workers "
+                    "or raise the limit with `ulimit -n`.",
+                    exc,
+                )
+            return
+        self.save(path, url, str(exc))
 
     @staticmethod
     def clear(path: Path) -> None:

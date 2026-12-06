@@ -3,7 +3,10 @@
 No test reaches the network: every request goes to 127.0.0.1.
 """
 
+import errno
 import json
+import logging
+import os
 import socket
 import ssl
 import threading
@@ -18,13 +21,22 @@ import requests
 import yaml
 from PIL import Image
 from tenacity import wait_none
-from urllib3.exceptions import MaxRetryError, NameResolutionError, ProtocolError
+from urllib3.exceptions import (
+    MaxRetryError,
+    NameResolutionError,
+    NewConnectionError,
+    ProtocolError,
+)
 
 import borges.config as config_module
 from borges.config import load_config, set_config
 from borges.resources import default_config_path
 from borges.scrapers import FaviconScraper, RedirectScraper
-from borges.scrapers._http import RequestRateLimiter, is_transient
+from borges.scrapers._http import (
+    RequestRateLimiter,
+    is_out_of_file_descriptors,
+    is_transient,
+)
 
 
 def _png() -> bytes:
@@ -45,15 +57,22 @@ class FakeServer:
         /status/<code>   that status code
         /flaky/<x>       HEAD always 503; GET 503 the first time, then 200
         /slow/<x>        200 after 0.5 s
+        /setcookie/<x>   302 to /needcookie/<x>, setting cookie token_<x>=1
+        /needcookie/<x>  200 if the request carries token_<x>=1, else 403
+        /echo/<x>        200; records the Cookie header it received
         /favicon?...     PNG, or garbage if the url parameter contains "bad"
     """
 
-    def __init__(self):
+    def __init__(self, keep_alive=False):
         self.counts = Counter()
+        self.cookies_seen = {}
         self.lock = threading.Lock()
         server = self
 
         class Handler(BaseHTTPRequestHandler):
+            # HTTP/1.1 keeps connections open between requests, as real sites do
+            protocol_version = "HTTP/1.1" if keep_alive else "HTTP/1.0"
+
             def log_message(self, *args):
                 pass
 
@@ -62,7 +81,19 @@ class FakeServer:
                 with server.lock:
                     server.counts[(self.command, path)] += 1
                 status, headers, body = 200, {}, b"ok"
-                if path.startswith("/redirect/"):
+                cookie = self.headers.get("Cookie", "")
+                if path.startswith("/setcookie/"):
+                    key = path.split("/", 2)[2]
+                    status = 302
+                    headers["Location"] = "/needcookie/" + key
+                    headers["Set-Cookie"] = f"token_{key}=1; Path=/"
+                elif path.startswith("/needcookie/"):
+                    key = path.split("/", 2)[2]
+                    status = 200 if f"token_{key}=1" in cookie else 403
+                elif path.startswith("/echo/"):
+                    with server.lock:
+                        server.cookies_seen[path] = cookie
+                elif path.startswith("/redirect/"):
                     status = 301
                     headers["Location"] = "/ok/" + path.split("/", 2)[2]
                 elif path.startswith("/status/"):
@@ -121,9 +152,14 @@ def server():
 
 
 @pytest.fixture
-def configure(tmp_path, server):
+def configure(tmp_path, server, monkeypatch):
     """Load the default config with data under tmp_path and scraping overrides."""
     previous = config_module._config
+    # Never send the requests to 127.0.0.1 through a proxy from the environment
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setenv("NO_PROXY", "*")
 
     def apply(html=None, favicon=None):
         data = yaml.safe_load(default_config_path().read_text())
@@ -144,14 +180,12 @@ def configure(tmp_path, server):
 
 def _redirect_scraper(cache_dir):
     scraper = RedirectScraper(cache_dir=cache_dir)
-    scraper.session.trust_env = False  # never use a proxy from the environment
     scraper._retry_wait = wait_none()  # no 4-10 s pauses between attempts
     return scraper
 
 
 def _favicon_scraper(cache_dir):
     scraper = FaviconScraper(cache_dir=cache_dir)
-    scraper.session.trust_env = False
     scraper._retry_wait = wait_none()
     return scraper
 
@@ -221,15 +255,49 @@ def test_delay_between_requests_spaces_redirect_requests(configure, server, tmp_
     assert elapsed >= 0.44
 
 
-def test_connection_pool_sized_to_workers(configure, tmp_path):
-    configure(html={"max_workers": 64})
-    scraper = _redirect_scraper(tmp_path / "cache")
+def test_favicon_connection_pool_sized_to_workers(configure, tmp_path):
+    # All favicon requests go to one host through one shared session
+    configure(favicon={"max_workers": 64})
+    scraper = _favicon_scraper(tmp_path / "favicons")
     adapter = scraper.session.get_adapter("https://example.org")
     assert adapter._pool_maxsize == 64
     assert adapter._pool_connections == 64
 
     scraper._ensure_pool(128)
     assert scraper.session.get_adapter("http://x")._pool_maxsize == 128
+
+
+def test_cookie_set_in_redirect_chain_is_sent_on_next_hop(configure, server, tmp_path):
+    scraper = _redirect_scraper(tmp_path / "cache")
+    result = scraper.scrape_url(f"{server.url}/setcookie/abc", use_cache=False)
+    assert result.error is None
+    assert str(result.final_url) == f"{server.url}/needcookie/abc"
+
+
+def test_cookies_do_not_leak_between_websites(configure, server, tmp_path):
+    # One worker: site A is fetched before site B, in the same thread
+    configure(html={"max_workers": 1})
+    scraper = _redirect_scraper(tmp_path / "cache")
+    results = scraper.scrape_urls(
+        [f"{server.url}/setcookie/a", f"{server.url}/echo/b"], use_cache=False
+    )
+    assert all(r.error is None for r in results)
+    assert server.counts[("HEAD", "/needcookie/a")] == 1  # A got its cookie
+    assert server.cookies_seen["/echo/b"] == ""  # B did not
+
+
+def test_cookie_jar_does_not_grow_with_urls(configure, server, tmp_path):
+    configure(html={"max_workers": 4})
+    scraper = _redirect_scraper(tmp_path / "cache")
+    urls = [f"{server.url}/setcookie/k{i}" for i in range(60)]
+    results = scraper.scrape_urls(urls, use_cache=False)
+    assert all(r.error is None for r in results)
+    assert 1 <= len(scraper._sessions) <= 4
+    # Each jar holds at most the cookie of the last website it fetched
+    assert all(len(session.cookies) <= 1 for session in scraper._sessions)
+
+    scraper.close()
+    assert scraper._sessions == []
 
 
 def test_cached_success_round_trips(configure, server, tmp_path):
@@ -599,3 +667,112 @@ def test_permanent_errors_are_not_transient(exc):
 )
 def test_transient_errors_are_retried(exc):
     assert is_transient(exc)
+
+
+# --- file descriptors ---------------------------------------------------------
+
+
+def _open_fds():
+    return len(os.listdir("/proc/self/fd"))
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
+def test_open_sockets_stay_bounded(configure, tmp_path):
+    # Keep-alive servers on several ports: each port is its own host pool
+    servers = [FakeServer(keep_alive=True) for _ in range(6)]
+    workers = 50
+    try:
+        configure(html={"max_workers": workers})
+        scraper = _redirect_scraper(tmp_path / "cache")
+        urls = [f"{servers[i % 6].url}/ok/{i}" for i in range(300)]
+
+        baseline = _open_fds()
+        peak = baseline
+        done = threading.Event()
+
+        def sample():
+            nonlocal peak
+            while not done.is_set():
+                peak = max(peak, _open_fds())
+                time.sleep(0.002)
+
+        sampler = threading.Thread(target=sample)
+        sampler.start()
+        try:
+            results = scraper.scrape_urls(urls, use_cache=False)
+        finally:
+            done.set()
+            sampler.join()
+
+        assert all(r.error is None for r in results)
+        # Each worker holds about one connection (two descriptors, since the
+        # server is in this process). Idle keep-alive pools would hold one per
+        # port per worker: 6 x 50 x 2 = 600.
+        assert peak - baseline <= 3 * workers
+
+        # Once the server threads notice the closed connections, we are back
+        deadline = time.monotonic() + 3
+        while _open_fds() > baseline + 10 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert _open_fds() <= baseline + 10
+        scraper.close()
+    finally:
+        for server in servers:
+            server.close()
+
+
+def _emfile():
+    return OSError(errno.EMFILE, "Too many open files")
+
+
+def _new_connection_emfile():
+    cause = NewConnectionError(None, "Failed to establish a new connection")
+    cause.__cause__ = _emfile()
+    return requests.ConnectionError(MaxRetryError(None, "http://x/", cause))
+
+
+def test_out_of_file_descriptors_is_detected():
+    assert is_out_of_file_descriptors(requests.exceptions.SSLError(_emfile()))
+    assert is_out_of_file_descriptors(_new_connection_emfile())
+    assert is_out_of_file_descriptors(OSError(errno.ENFILE, "file table full"))
+    assert not is_out_of_file_descriptors(OSError(errno.ECONNREFUSED, "refused"))
+    assert not is_out_of_file_descriptors(ValueError("other"))
+
+
+def test_out_of_file_descriptors_is_not_cached(configure, tmp_path, caplog):
+    cache_dir = tmp_path / "cache"
+    errors = [requests.exceptions.SSLError(_emfile()), _new_connection_emfile()]
+    urls = [f"http://site{i}.invalid/" for i in range(6)]
+    scraper = _redirect_scraper(cache_dir)
+
+    def fetch(url):
+        raise errors[int(url[11]) % 2]
+
+    with (
+        caplog.at_level(logging.WARNING),
+        mock.patch.object(scraper, "_fetch_redirects", side_effect=fetch),
+    ):
+        results = scraper.scrape_urls(urls)
+
+    assert all(r.error for r in results)  # still an error for this run
+    assert not list(cache_dir.glob("*.redirect-failed"))
+    warnings = [r for r in caplog.records if "file descriptors" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "max_workers" in warnings[0].getMessage()
+
+    # An ordinary failure is still recorded
+    with mock.patch.object(scraper, "_fetch_redirects", side_effect=OSError("down")):
+        scraper.scrape_urls(["http://dead.invalid/"])
+    assert len(list(cache_dir.glob("*.redirect-failed"))) == 1
+
+
+def test_favicon_out_of_file_descriptors_is_not_cached(configure, tmp_path):
+    cache_dir = tmp_path / "favicons"
+    scraper = _favicon_scraper(cache_dir)
+    with mock.patch.object(
+        scraper, "_fetch_favicon", side_effect=requests.exceptions.SSLError(_emfile())
+    ):
+        assert (
+            scraper.scrape_favicons(["https://a.example/", "https://b.example/"]) == {}
+        )
+    assert not list(cache_dir.glob("*.favicon-failed"))

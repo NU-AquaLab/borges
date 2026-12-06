@@ -1,6 +1,7 @@
 """Redirect-only scraping functionality."""
 
 import pickle
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -10,12 +11,9 @@ from tenacity import wait_exponential
 
 from ..config import get_config
 from ..models import WebsiteInfo
-from ._http import (
-    FailureCache,
-    RequestRateLimiter,
-    call_with_retries,
-    mount_connection_pool,
-)
+from requests.adapters import HTTPAdapter
+
+from ._http import FailureCache, RequestRateLimiter, call_with_retries
 
 
 class RedirectScraper:
@@ -32,11 +30,13 @@ class RedirectScraper:
         self.cache_dir = cache_dir or config.paths.html_cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
-        # Session for connection pooling, one pooled connection per worker
-        self.session = requests.Session()
-        self.session.headers.update({"User-Agent": self.config.user_agent})
-        self._pool_size = 0
-        self._ensure_pool(self.config.max_workers)
+        # One session per worker thread, so no cookie jar or connection pool
+        # is shared and mutated across threads. Each URL starts with an empty
+        # jar (see _fetch_redirects): a jar holding cookies from thousands of
+        # sites makes every request slower.
+        self._local = threading.local()
+        self._sessions: List[requests.Session] = []
+        self._sessions_lock = threading.Lock()
 
         # Spacing of request starts across all worker threads (0 = off)
         self._rate_limiter = RequestRateLimiter(self.config.delay_between_requests)
@@ -47,11 +47,22 @@ class RedirectScraper:
         # Wait between attempts after a transient error
         self._retry_wait = wait_exponential(multiplier=1, min=4, max=10)
 
-    def _ensure_pool(self, max_workers: int) -> None:
-        """Make the connection pool at least as large as the worker count."""
-        if max_workers > self._pool_size:
-            mount_connection_pool(self.session, max_workers)
-            self._pool_size = max_workers
+    @property
+    def session(self) -> requests.Session:
+        """The calling thread's HTTP session, created on first use."""
+        session = getattr(self._local, "session", None)
+        if session is None:
+            session = requests.Session()
+            session.headers.update({"User-Agent": self.config.user_agent})
+            # A worker fetches one website at a time: a redirect chain rarely
+            # needs more than two hosts, and one connection per host suffices
+            adapter = HTTPAdapter(pool_connections=2, pool_maxsize=1)
+            session.mount("http://", adapter)
+            session.mount("https://", adapter)
+            self._local.session = session
+            with self._sessions_lock:
+                self._sessions.append(session)
+        return session
 
     def _get_cache_path(self, url: str) -> Path:
         """Get cache file path for URL.
@@ -132,12 +143,23 @@ class RedirectScraper:
         Returns:
             Tuple of (original_url, redirects, final_url)
         """
-        return call_with_retries(
-            self._fetch_redirects_once,
-            url,
-            attempts=self.config.retry_attempts,
-            wait=self._retry_wait,
-        )
+        # Start every website with an empty cookie jar. Cookies set along this
+        # URL's own redirect chain (and by the HEAD before a GET fallback or a
+        # retry) are still sent on the following requests.
+        session = self.session
+        session.cookies.clear()
+        try:
+            return call_with_retries(
+                self._fetch_redirects_once,
+                url,
+                attempts=self.config.retry_attempts,
+                wait=self._retry_wait,
+            )
+        finally:
+            # The next website is another host: keep-alive connections would
+            # only hold file descriptors open
+            for adapter in session.adapters.values():
+                adapter.close()
 
     def _fetch_redirects_once(self, url: str) -> Tuple[str, List[str], str]:
         """Make one attempt at fetching the redirects of URL."""
@@ -190,10 +212,9 @@ class RedirectScraper:
         try:
             data = self._fetch_redirects(url)
         except Exception as e:
-            error = str(e)
             if use_cache:
-                self._failures.save(self._get_failure_path(url), url, error)
-            return WebsiteInfo(original_url=url, error=error)
+                self._failures.save_exception(self._get_failure_path(url), url, e)
+            return WebsiteInfo(original_url=url, error=str(e))
 
         # As before, a failing cache write (e.g. a URL too long for a file
         # name) turns the result into an error instead of stopping the batch.
@@ -251,7 +272,6 @@ class RedirectScraper:
         if max_workers is None:
             max_workers = self.config.max_workers
 
-        self._ensure_pool(max_workers)
         results = []
 
         # Load cached results (one read per URL); the rest is fetched
@@ -311,5 +331,9 @@ class RedirectScraper:
         return url_to_info
 
     def close(self):
-        """Close the scraper session."""
-        self.session.close()
+        """Close the HTTP sessions of all worker threads."""
+        with self._sessions_lock:
+            sessions, self._sessions = self._sessions, []
+        for session in sessions:
+            session.close()
+        self._local = threading.local()

@@ -229,7 +229,7 @@ class FaviconScraper:
             favicon_data = self._fetch_favicon(url)
         except Exception as e:
             if use_cache:
-                self._failures.save(failure_path, url, str(e))
+                self._failures.save_exception(failure_path, url, e)
             return None
 
         # Validate it's an image
