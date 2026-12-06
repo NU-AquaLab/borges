@@ -6,6 +6,13 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
 
 ## [Unreleased]
 
+### Changed
+
+- `favicon_analysis` sends its per-group vision requests `api.llm.max_concurrency` at a
+  time instead of one by one, and logs its progress and, at the end, its LLM request
+  count and request time. The requests, their order with `max_concurrency: 1`, and the
+  resulting groups are unchanged.
+
 ## [1.2.0] - 2026-11-03
 
 ### Added

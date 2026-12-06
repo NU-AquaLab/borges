@@ -2,7 +2,7 @@
 
 import base64
 import time
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 from langchain_core.messages import HumanMessage
@@ -547,15 +547,32 @@ class FaviconAnalyzer:
             List of favicon analyses
         """
         # Data-driven: analyze if used by 2+ sites
-        todo = [
-            (favicon_bytes, url_groups.get(favicon_hash, []))
-            for favicon_hash, favicon_bytes in favicon_data.items()
-            if len(url_groups.get(favicon_hash, [])) >= 2
-        ]
+        return self.analyze_favicon_batch(
+            [
+                (favicon_bytes, url_groups.get(favicon_hash, []))
+                for favicon_hash, favicon_bytes in favicon_data.items()
+                if len(url_groups.get(favicon_hash, [])) >= 2
+            ]
+        )
 
-        analyses = []
-        messages = []
-        for favicon_bytes, urls in todo:
+    def analyze_favicon_batch(
+        self, items: List[Tuple[bytes, List[str]]]
+    ) -> List[FaviconAnalysis]:
+        """Analyze several favicons, ``api.llm.max_concurrency`` at a time.
+
+        Each result is what :meth:`analyze_favicon` returns for that item: a
+        failed request gives an error analysis and does not affect the others.
+        With ``max_concurrency: 1`` the requests are sent one by one in input
+        order, exactly as calling :meth:`analyze_favicon` in a loop.
+
+        Args:
+            items: (favicon_bytes, urls) pairs
+
+        Returns:
+            Favicon analyses, in input order
+        """
+        messages: List[Any] = []
+        for favicon_bytes, urls in items:
             try:
                 messages.append([self._message(favicon_bytes, urls)])
             except Exception as e:
@@ -568,7 +585,8 @@ class FaviconAnalyzer:
             )
         )
 
-        for (favicon_bytes, urls), message in zip(todo, messages):
+        analyses = []
+        for (favicon_bytes, urls), message in zip(items, messages):
             response = message if isinstance(message, Exception) else next(responses)
             if isinstance(response, Exception):
                 analyses.append(self._error_analysis(favicon_bytes, urls, response))

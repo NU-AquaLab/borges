@@ -257,12 +257,35 @@ class LLMClient:
             max_concurrency=workers,
         )
 
+        total = len(message_batches)
+        # Log about every 5% of the batch, so long runs show a sign of life
+        report_every = max(1, total // 20)
+        started = time.time()
+        done = 0
+
+        def report_progress() -> None:
+            nonlocal done
+            with self._lock:
+                done += 1
+                current = done
+            if current % report_every and current != total:
+                return
+            elapsed = time.time() - started
+            remaining = elapsed / current * (total - current)
+            logger.info(
+                f"Batch progress: {current}/{total} requests "
+                f"({100 * current / total:.0f}%), {elapsed:.0f} s elapsed, "
+                f"about {remaining:.0f} s left"
+            )
+
         def call(messages: List[Any]) -> Any:
             try:
                 return self.invoke(messages, **kwargs)
             except Exception as e:
                 logger.error("Batch item failed", error=str(e))
                 return e if return_exceptions else None
+            finally:
+                report_progress()
 
         if workers == 1:
             responses = [call(messages) for messages in message_batches]
