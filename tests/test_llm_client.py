@@ -187,6 +187,46 @@ class TestLLMClient:
         assert body["response_format"]["json_schema"]["name"] == "as_list"
         assert response.content == '{"ASs": [64500, 99999]}'
 
+    def test_max_tokens_default_field(self, use_llm, server):
+        use_llm(max_tokens=64)
+        create_llm_client().invoke([{"role": "user", "content": "hi"}])
+        body = server.requests[-1]
+        # unchanged request: langchain-openai renames the field
+        assert body["max_completion_tokens"] == 64
+        assert "max_tokens" not in body
+
+    def test_max_tokens_field_for_ollama(self, use_llm, server):
+        use_llm(
+            max_tokens=64,
+            max_tokens_field="max_tokens",
+            extra_body={"reasoning_effort": "none"},
+        )
+        create_llm_client(use_vision=True).invoke([{"role": "user", "content": "hi"}])
+        body = server.requests[-1]
+        # Ollama reads only max_tokens (its num_predict)
+        assert body["max_tokens"] == 64
+        assert "max_completion_tokens" not in body
+        assert body["reasoning_effort"] == "none"
+
+    def test_max_tokens_field_without_limit(self, use_llm, server):
+        use_llm(max_tokens_field="max_tokens")
+        create_llm_client().invoke([{"role": "user", "content": "hi"}])
+        body = server.requests[-1]
+        assert "max_tokens" not in body
+        assert "max_completion_tokens" not in body
+
+    def test_max_tokens_field_in_cache_key(self, use_llm, server, tmp_path):
+        messages = [{"role": "user", "content": "hi"}]
+        use_llm(max_tokens=64, cache_dir=str(tmp_path / "cache"))
+        create_llm_client().invoke(messages)
+        use_llm(
+            max_tokens=64,
+            max_tokens_field="max_tokens",
+            cache_dir=str(tmp_path / "cache"),
+        )
+        create_llm_client().invoke(messages)
+        assert len(server.requests) == 2
+
     def test_default_request_has_no_extras(self, use_llm, server):
         use_llm()
         create_llm_client().invoke([{"role": "user", "content": "hi"}])

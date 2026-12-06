@@ -6,6 +6,21 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
 
 ## [Unreleased]
 
+### Added
+
+- `api.llm.max_tokens_field` selects the request field that carries `max_tokens`. The
+  default, `max_completion_tokens`, keeps every request unchanged. Set `max_tokens` for
+  Ollama, whose OpenAI-compatible endpoint ignores `max_completion_tokens`, so
+  `max_tokens` had no effect there. `docs/llm-backends/ollama.yaml` sets it.
+
+### Changed (results)
+
+- On Ollama with `max_tokens` and `max_tokens_field: max_tokens` set, answers are now cut
+  at the limit. A truncated `favicon_analysis` answer can lose the words its keyword
+  check looks for (or a rambling one stops before reaching them), so some favicon
+  groups can appear or disappear. Runs with the default settings, and every run against
+  the OpenAI API, are unchanged.
+
 ### Changed
 
 - `favicon_analysis` sends its per-group vision requests `api.llm.max_concurrency` at a
