@@ -27,6 +27,55 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   model) or the model rejects a setting such as `temperature`, the pipeline stops at
   once with a message that names the model and how to change it, instead of recording
   an empty answer for every AS. Like a used-up quota, the stage is not checkpointed.
+- Faster `redirect_scraping` and `favicon_download`. Both scrapers slept 0.1 s per
+  collected result, which never throttled the workers but put a floor of 0.1 s per
+  website on each stage (about 43 and 32 minutes on a full run); the sleep is gone.
+  `scraping.html.delay_between_requests` now spaces request starts across all workers
+  and defaults to `0`, the request rate the workers already had; the favicon scraper
+  gets the same setting. HTTP connection pools are sized for the number of workers.
+  **Check your `config.yaml`:** a config that still sets `delay_between_requests: 0.1`
+  (the old default, and what `borges init` wrote) now really limits the redirect scraper
+  to 10 requests per second, which makes `redirect_scraping` far slower than before. Set
+  it to `0` to keep the previous request rate.
+- Failed lookups are cached: unreachable websites and failed or invalid favicons are
+  recorded on disk (`*.redirect-failed`, `*.favicon-failed`) and a rerun reports the
+  same error without contacting the host again. New setting
+  `scraping.{html,favicon}.failure_cache_max_age_days` (default `7`; `0` refetches every
+  failure). The first run gives the same results as before; a rerun within that window
+  no longer retries hosts that failed. Running out of file descriptors (`EMFILE`,
+  `ENFILE`) is a local problem and is never cached; the scraper logs one warning to
+  lower `max_workers` or raise `ulimit -n`.
+- Scraper errors are reported as the underlying exception (for example
+  `404 Client Error: ...`) instead of tenacity's `RetryError[...]` wrapper.
+
+### Changed (results)
+
+- The scraper timeout is split into connect and read. New setting
+  `scraping.{html,favicon}.connect_timeout`, default `10` s; `timeout` (read) stays
+  `30` s. A website that does not accept a connection within 10 s is now recorded as
+  failed, so it gets no final URL and no favicon and cannot group its AS with others
+  through redirects or favicons; before, it had 30 s on each of three attempts. Set
+  `connect_timeout: 30` to give such hosts 30 s again (on one attempt, see below).
+- Only transient errors are retried: connection reset, read timeout, HTTP 429 and 5xx.
+  DNS failures, refused connections, connect timeouts, TLS certificate errors and other
+  HTTP 4xx fail on the first attempt (they used to be retried three times with 4-10 s
+  waits, which cost about 98 s per dead host). `retry_attempts` is now honored as the
+  total number of attempts instead of a hard-coded 3. A host that failed on the first
+  attempt but would have answered a few seconds later is now recorded as failed.
+- The redirect scraper no longer keeps cookies from one website to the next. All workers
+  shared one HTTP session whose cookie jar collected the cookies of every site visited;
+  `http.cookiejar` walks the whole jar on every request, so requests got slower as the
+  run went on (from 0.8 ms to about 400 ms per request at 20,000 domains), and most of
+  the stage's 2 h 13 min was spent there. Each worker thread now has its own session
+  and each website starts with an empty jar. Its connections are closed when the
+  website is done, so open sockets stay at about one per worker. Cookies set along a
+  site's own redirect chain, and between its HEAD and GET requests, are still sent, so
+  redirects that need a cookie resolve as before. The difference: a host reached again
+  from another website's URL no longer sees cookies from the earlier visit, so a
+  redirect that depended on them can end at a different final URL. Listed here because
+  the final URL feeds the redirect and favicon groupings; which earlier visits happened
+  to share a jar used to depend on thread timing, so those results were not
+  reproducible anyway.
 
 ## [1.3.0] - 2026-11-18
 
