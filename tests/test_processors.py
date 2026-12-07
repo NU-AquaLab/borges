@@ -3,6 +3,14 @@
 import pandas as pd
 import pytest
 
+from borges.analyzers.number_validator import (
+    extract_numbers_from_text,
+    is_special_purpose_asn,
+    mask_placeholders,
+    validate_llm_output,
+)
+from borges.config import get_config
+
 from borges.data.processors import (
     ASNProcessor,
     DataCleaner,
@@ -98,13 +106,13 @@ class TestASNProcessor:
 
     def test_detect_related_asns(self):
         """Test ASN detection in text."""
-        text = "This network is connected to AS12345 and AS67890. Also see AS100."
+        text = "This network is connected to AS12345 and AS263890. Also see AS100."
         source_asn = 12345
 
         asns = ASNProcessor.detect_related_asns(text, source_asn)
 
         assert 12345 not in asns  # Source ASN excluded
-        assert 67890 in asns
+        assert 263890 in asns
         assert 100 in asns
 
     def test_has_asn_reference(self):
@@ -137,6 +145,65 @@ class TestASNProcessor:
         result = ASNProcessor.merge_asn_lists(lists)
 
         assert result == [100, 200, 300, 400, 500]
+
+
+# Verbatim excerpts of PeeringDB notes from the 2025-09-29 run:
+# (source ASN, text, what the LLM answered, ASNs that may be extracted)
+NOTES_WITHOUT_SIBLINGS = [
+    (
+        211764,
+        "- **(211764:1:0) (0:PEER-AS1) (0:PEER-AS2):** The route servers "
+        "redistribute your prefixes to all (other) peers except PEER-AS1&AS2",
+        [],
+    ),
+    (
+        20759,
+        "Standard or Large Community (20759:20759) (0:PEER-AS1) (0:PEER-AS2) or "
+        "(20759:1:0) (20759:0:PEER-AS1) (20759:0:PEER-AS2)",
+        [1, 2],
+    ),
+    (6881, "used for hosting of own and ccTLD DNS servers and AS112 node.", []),
+    (269461, "import:         from AS65000 accept ANY", [65000]),
+]
+
+
+class TestSpecialPurposeASNs:
+    """Placeholders, reserved and shared-service ASNs are never siblings (F1)."""
+
+    @pytest.mark.parametrize("source, text, llm_answer", NOTES_WITHOUT_SIBLINGS)
+    def test_notes_yield_no_siblings(self, source, text, llm_answer):
+        assert ASNProcessor.detect_related_asns(text, source) == []
+        assert extract_numbers_from_text(text) == set()
+        assert validate_llm_output(text, llm_answer, source_asn=source) == []
+
+    @pytest.mark.parametrize(
+        "asn",
+        [0, 112, 23456, 64496, 64511, 64512, 65000, 65534, 65535, 65536, 65551]
+        + [65552, 131071, 4200000000, 4294967294, 4294967295],
+    )
+    def test_special_purpose(self, asn):
+        assert is_special_purpose_asn(asn)
+
+    @pytest.mark.parametrize("asn", [1, 2, 111, 113, 3356, 64495, 131072, 263890])
+    def test_ordinary(self, asn):
+        assert not is_special_purpose_asn(asn)
+
+    def test_shared_asns_come_from_config(self):
+        assert get_config().processing.shared_asns == [112]
+        assert not is_special_purpose_asn(112, shared_asns=[])
+        assert is_special_purpose_asn(3356, shared_asns=[3356])
+
+    @pytest.mark.parametrize(
+        "text",
+        ["except PEER-AS1&AS2", "PEER-AS1/AS2", "PEER-AS1, AS2", "peer-as1 & as2"],
+    )
+    def test_placeholder_continuations_are_masked(self, text):
+        assert "2" not in mask_placeholders(text)
+        assert ASNProcessor.detect_related_asns(text, 64496) == []
+
+    def test_real_asns_next_to_a_placeholder_are_kept(self):
+        text = "Send PEER-AS1 communities to AS3356."
+        assert ASNProcessor.detect_related_asns(text, 64496) == [3356]
 
 
 class TestFaviconProcessor:

@@ -89,6 +89,19 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   check looks for (or a rambling one stops before reaching them), so some favicon
   groups can appear or disappear. Runs with the default settings, and every run against
   the OpenAI API, are unchanged.
+- Special-purpose and placeholder ASNs are no longer read from PeeringDB `notes` and
+  `aka`, neither by the regex nor from the LLM answer. Rejected: IANA special-purpose
+  and reserved numbers (0, 23456, 64496-131071, 4200000000-4294967295), the ASNs in the
+  new setting `processing.shared_asns` (default `[112]`, the AS112 anycast project,
+  which many unrelated IXPs host), and route-server placeholders written as
+  `PEER-AS1&AS2`, `PEER-AS1/AS2` or `PEER-AS1, AS2` (only `PEER-AS1` was masked, so the
+  regex read `AS2`). None of these numbers can name a sibling. Examples on the inputs of
+  the published 2025-09-29 run: "University of Delaware" (7 ASNs, 2 WHOIS organizations)
+  was KACST (Saudi Arabia) plus the University of Delaware, joined by AS211764's note
+  "except PEER-AS1&AS2"; it is now KACST (5 ASNs) and the University of Delaware
+  (2 ASNs). "DNS-OARC" (51 ASNs, 13 organizations: NIX.CZ, TorIX, Ninja-IX, United-IX,
+  Hivane and other IXPs that each host an AS112 node) splits back into its members.
+  AS65000 (private use) leaves "Xfiber Internet".
 
 ## [1.3.0] - 2026-11-18
 

@@ -252,6 +252,9 @@ class ProcessingConfig(BaseModel):
     domain_blocklist: List[str] = Field(default_factory=list)
     favicon_blocklist: List[str] = Field(default_factory=list)
     peeringdb_asn_exclusions: List[int] = Field(default_factory=list)
+    # Anycast services run by many unrelated networks (AS112): never read as
+    # siblings in notes or aka. IANA special-purpose ASNs are always ignored
+    shared_asns: List[int] = Field(default_factory=lambda: [112])
 
 
 class OutputConfig(BaseModel):

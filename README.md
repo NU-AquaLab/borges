@@ -180,6 +180,7 @@ The main settings in `config.yaml`:
 | `scraping.html.max_workers` / `timeout` | `100` / `30` s | Redirect scraping parallelism |
 | `scraping.favicon.max_workers` | `50` | Favicon download parallelism |
 | `peeringdb_asn_exclusions`, blocklists | see file | Known false organizational bridges |
+| `processing.shared_asns` | `[112]` | Anycast-service ASNs (AS112) never read as siblings from notes; IANA special-purpose ASNs are always ignored |
 | `processing.merge_guard.enabled` | `false` | Guard against false merges (brand check, bridge guard); see [evaluation](docs/merge-guard-evaluation.md) |
 
 ## 🔬 Methodology (brief)
