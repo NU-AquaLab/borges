@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from borges.analyzers.llm_analyzer import FaviconAnalyzer
+from borges.analyzers.llm_analyzer import FaviconAnalyzer, favicon_answer_accepts
 from borges.models import WebsiteInfo
 from borges.models.as_network import ASNetwork
 from borges.pipeline.stages import FaviconAnalysisStage
@@ -26,6 +26,16 @@ FAVICONS = {
         "These sites belong to the same company, Delta.",
     ),
     b"icon-solo": ([(64505, "solo-one.com")], "same brand"),
+    # Explicit rejections that mention "same organization"
+    b"icon-echo": (
+        [(64506, "echo-one.com"), (64507, "echo-two.com")],
+        "**REJECT — NOT THE SAME ORGANIZATION**\n\n**Reasoning:** generic icon.",
+    ),
+    b"icon-foxtrot": (
+        [(64508, "foxtrot-one.com"), (64509, "foxtrot-two.com")],
+        "They may be the same organization, but the icon is a default.\n"
+        "VERDICT: DIFFERENT",
+    ),
 }
 
 
@@ -86,7 +96,8 @@ def step3_prompts(server):
 class TestFaviconAnalysisStage:
     def test_groups(self, use_llm, server):
         groups = run_stage(1, use_llm)
-        # beta: the model said no; gamma: the request failed; solo: one ASN only
+        # beta: the model said no; gamma: the request failed; solo: one ASN
+        # only; echo and foxtrot: rejected in words or by the verdict line
         assert groups == {(64496, 64497), (64502, 64503, 64504)}
 
     def test_sequential_requests_keep_order(self, use_llm, server):
@@ -100,7 +111,7 @@ class TestFaviconAnalysisStage:
         sequential = run_stage(1, use_llm)
         concurrent = run_stage(4, use_llm)
         assert concurrent == sequential
-        assert len(server.requests) == 16
+        assert len(server.requests) == 24
 
 
 class TestFaviconStop:
@@ -149,3 +160,49 @@ class TestFaviconBatch:
         batched = analyzer.analyze_favicon_batch(items)
         single = [analyzer.analyze_favicon(*item) for item in items]
         assert [a.model_dump() for a in batched] == [a.model_dump() for a in single]
+
+
+# Vision answers and whether they accept the favicon group (F3). The first one
+# is verbatim from the cached qwen3-vl answers of the 2026-11-04 run
+VERDICTS = [
+    (
+        "**REJECT — NOT THE SAME ORGANIZATION**\n\n**Reasoning:** The favicon is "
+        "a simple geometric shape",
+        False,
+    ),
+    ("These domains are not related and do not belong to the same company.", False),
+    (
+        "Both sites show the Claro logo and belong to the same brand.\nVERDICT: SAME",
+        True,
+    ),
+    ("Same organization, same logo.\nVERDICT: DIFFERENT", False),
+    ("Error: rate limit related failure", False),
+    ("Analysis... VERDICT: SAME ... on reflection:\nVERDICT: DIFFERENT", False),
+    ("Default icon.\nVERDICT: DIFFERENT\nCorrection:\n**VERDICT: SAME**", True),
+    ("verdict: same", True),
+    # No verdict line: the old phrases, minus company names and bare "related"
+    ("These sites belong to the same company, Delta.", True),
+    ("Claro telecom", False),
+    ("The sites are related.", False),
+    # Rejection wording negated in the same clause (cached qwen3-vl answers)
+    (
+        "- ✅ **Not one of the rejected icons** — It does not match any of the "
+        'listed "common defaults".\n**Final Decision: Grouped.** Both are the '
+        "same organization.",
+        True,
+    ),
+    (
+        "This indicates a single domain, not multiple unrelated sites. "
+        "They belong to the same organization.",
+        True,
+    ),
+    ("This is not a custom logo, so REJECT. Not the same organization.", False),
+    ("No sé", False),
+    ("", False),
+    (None, False),
+]
+
+
+@pytest.mark.parametrize("answer, accepted", VERDICTS)
+def test_favicon_verdict(answer, accepted):
+    assert favicon_answer_accepts(answer) is accepted

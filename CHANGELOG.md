@@ -121,6 +121,29 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   organizations; St. Joseph Cable's upstreams (PLDT AS9299, Infinivan AS135607) no
   longer join PLDT to BBIX. True links that only the regex found and that join two
   multi-ASN organizations are lost too, e.g. AS8404 and AS6830 (both Liberty Global).
+- The favicon stage reads the vision model's verdict instead of looking for phrases.
+  It kept a favicon group whenever the answer contained "same organization", "related",
+  "belong to", "claro", "telmex" or similar, so "REJECT — NOT THE SAME ORGANIZATION"
+  kept the group: 1,904 of the 1,915 cached `qwen3-vl:8b-instruct` answers of the
+  2026-11-04 open-weight run passed. The `favicon_analysis` prompt now ends by asking
+  for one line, `VERDICT: SAME` or `VERDICT: DIFFERENT`, and only a final
+  `VERDICT: SAME` keeps the group. Answers without that line (models that ignore it)
+  are rejected when they use rejection wording ("reject", "not the same", "do not
+  belong", "unrelated", "different organizations", ...) that is not itself negated
+  ("not one of the rejected icons"), and otherwise accepted only with one of the
+  phrases "same organization", "same company", "same brand", "belong to",
+  "subsidiary"; the company names and the bare word "related" are gone. Failed
+  requests (`Error: ...`) are rejections. `FaviconAnalysis.same_organization` holds the
+  decision. On the 1,915 cached answers (no verdict line, so the fallback decides):
+  843 accepted and 1,072 rejected, against 1,904 and 11 before; where the answer ends
+  with an explicit yes or no (1,446 answers) the rule agrees with it 1,436 times
+  (6 yes read as reject, 4 no read as accept). Expected effect: favicon groups of
+  unrelated websites with a template icon ("Deepnet" 34 ASNs / 31 WHOIS organizations,
+  "Ydio LLC" 36 / 26, "ROS Telecom" 21 / 20 on the 2025-09-29 inputs) are dropped at the
+  source instead of only by the merge guard's brand check. Not measured: the effect of
+  the new prompt itself. It changes the request, so cached answers are not reused and
+  the gpt-4o-mini answers of the published run were not kept; whether a model now
+  rejects true same-brand groups (Claro, Tigo, Vodafone) needs a new run.
 
 ## [1.3.0] - 2026-11-18
 

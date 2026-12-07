@@ -265,6 +265,12 @@ processing:
       - Only group if you're confident it's genuine corporate branding
       
       Return your analysis indicating if these appear to be from the same organization. Be extremely conservative - it's better to miss a real relationship than create false groupings.
+      
+      Finish your answer with exactly one line, either:
+      VERDICT: SAME
+      or:
+      VERDICT: DIFFERENT
+      Write VERDICT: SAME only if all the conditions above are met; otherwise write VERDICT: DIFFERENT.
 
 output:
   formats:

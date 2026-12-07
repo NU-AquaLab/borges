@@ -107,6 +107,9 @@ class FaviconAnalysis(BaseModel):
     is_hosting: bool = Field(False, description="Is hosting provider")
     confidence: float = Field(0.0, ge=0.0, le=1.0, description="Analysis confidence")
     llm_response: Optional[str] = Field(None, description="Raw LLM response")
+    same_organization: bool = Field(
+        False, description="The answer says the websites are one organization"
+    )
 
     class Config:
         """Pydantic config."""
