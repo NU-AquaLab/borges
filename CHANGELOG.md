@@ -45,6 +45,13 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   (the old default, and what `borges init` wrote) now really limits the redirect scraper
   to 10 requests per second, which makes `redirect_scraping` far slower than before. Set
   it to `0` to keep the previous request rate.
+- Faster `network_consolidation`: about 4.5 times faster on the 2025-09-29 inputs
+  (3.9 s to 0.8 s with the merge guard off, 4.6 s to 1.0 s with it on). The stage
+  consolidated twice, once per exported DataFrame, and now consolidates once; Python's
+  cyclic garbage collector is paused while it runs (it spent more than half the time
+  traversing the loaded AS network); and several per-merge rebuilds are gone. The
+  consolidated groups, their names and sources, both exported tables and
+  `merge_guard_review` are unchanged.
 - Failed lookups are cached: unreachable websites and failed or invalid favicons are
   recorded on disk (`*.redirect-failed`, `*.favicon-failed`) and a rerun reports the
   same error without contacting the host again. New setting
