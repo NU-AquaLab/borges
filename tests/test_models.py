@@ -46,7 +46,6 @@ class TestASNetwork:
 
         assert len(network.as_relationships) == 1
         assert network.as_relationships[0] == relationship
-        # No provenance (relationships of older runs): one group, as before
         [(group_type, asns)] = [(g.group_type, g.asns) for g in network.network_groups]
         assert group_type == "llm_detected"
         assert asns == [11111, 12345, 67890]

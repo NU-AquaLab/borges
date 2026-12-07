@@ -7,8 +7,7 @@ from typing import Iterable, List, Optional, Set, Tuple
 logger = logging.getLogger(__name__)
 
 # IANA special-purpose and reserved AS numbers (RFC 1930, 5398, 6793, 6996,
-# 7300 and the IANA AS number registry). None of them identifies an
-# organization, so none can be a sibling.
+# 7300 and the IANA AS number registry).
 SPECIAL_PURPOSE_ASN_RANGES: Tuple[Tuple[int, int], ...] = (
     (0, 0),  # reserved
     (23456, 23456),  # AS_TRANS
@@ -21,9 +20,6 @@ SPECIAL_PURPOSE_ASN_RANGES: Tuple[Tuple[int, int], ...] = (
     (4294967295, 4294967295),  # reserved
 )
 
-# Route-server documentation writes the peer's ASN as a placeholder:
-# "PEER-AS1", "PEER-AS1&AS2", "PEER-AS1/AS2", "PEER-AS1, AS2". The whole
-# placeholder is masked, continuation forms included, before ASNs are read.
 _PLACEHOLDER_CONTINUATION = re.compile(
     r"PEER-?AS\d*(?:\s*[&/,]\s*(?:PEER-?)?AS\d+)+", re.IGNORECASE
 )
@@ -153,7 +149,6 @@ def extract_numbers_from_text(text: str) -> Set[int]:
     if not text:
         return set()
 
-    # Pre-filter: mask PEER-AS placeholders so their numbers are not extracted
     cleaned_text = mask_placeholders(text)
 
     # Find all potential ASN numbers using multiple patterns:

@@ -43,7 +43,6 @@ def _domain_label(url: str) -> str:
     return "".join(ch for ch in _TLD_EXTRACT(url).domain.lower() if ch.isalnum())
 
 
-# (class, attribute) -> whether the class has no such attribute or field
 _CLASS_LACKS: Dict[Tuple[type, str], bool] = {}
 
 
@@ -86,8 +85,6 @@ class _UnionFind:
 
 logger = logging.getLogger(__name__)
 
-# Group types read from the same PeeringDB notes/aka text: one source of
-# evidence, so the merge guard never lets one corroborate the other
 _SIGNAL_FAMILY = {"regex_detected": "llm_detected"}
 
 
@@ -123,8 +120,6 @@ class NetworkGroupConsolidator:
         # One record per analysis group the guard split, rejected or blocked
         self.merge_guard_review: List[Dict] = []
         self._corroboration: Dict[str, "_UnionFind"] = {}
-        # id(org group) -> (org group, its flat ASN list, the same ASNs as a set),
-        # so merging many analysis groups into one organization stays linear
         self._asn_index: Dict[int, Tuple[Dict, List[int], Set[int]]] = {}
 
     def _filter_blocked_asns(self, asns: List[int]) -> List[int]:
@@ -151,7 +146,6 @@ class NetworkGroupConsolidator:
         """
         if not asns_data:
             return []
-        # Fast path: a flat list of valid ASNs (the usual case)
         if type(asns_data) is list and all(type(a) is int and a > 0 for a in asns_data):
             return list(asns_data)
 
@@ -464,7 +458,6 @@ class NetworkGroupConsolidator:
         groups of any type other than ``t`` connect them. ``llm_detected`` and
         ``regex_detected`` come from the same notes and count as one type.
         """
-        # Organizations are common to every signal: join them once
         base = _UnionFind()
         for org in self.as_network.organizations.values():
             base.union_all(self._filter_blocked_asns(org.asns))
@@ -507,7 +500,6 @@ class NetworkGroupConsolidator:
         types = {g.group_type for g in groups}
         if len({_signal_family(t) for t in types}) > 1:
             return False
-        # The same ASNs from the LLM and from the regex: the LLM's rule applies
         signal = "llm_detected" if "llm_detected" in types else next(iter(types))
         unverified_weak = signal in self.merge_guard.weak_signals and not any(
             g.metadata.get("brand_verified") for g in groups
@@ -591,7 +583,6 @@ class NetworkGroupConsolidator:
         asn_to_orgs: Dict[int, set] = {}
         for org_id, org_group in consolidated.items():
             try:
-                # Safely flatten ASN data to prevent unhashable type errors
                 org_asns = set(self._safe_flatten_asns(org_group["asns"]))
             except Exception as e:
                 logger.debug(f"Exception processing consolidated group {org_id}: {e}")
@@ -932,7 +923,6 @@ class NetworkGroupConsolidator:
             and indexed[0] is org_group
             and indexed[1] is org_group.get("asns")
         ):
-            # Our own flat list from the previous merge, unchanged since
             _, asns, existing = indexed
         else:
             asns = self._safe_flatten_asns(org_group.get("asns", []))
@@ -1161,7 +1151,6 @@ class NetworkGroupConsolidator:
 
                 group_name_value = group["group_name"]
                 if isinstance(group_name_value, list):
-                    # primary_name is the chosen name; list every name here
                     group_name_value = " | ".join(str(x) for x in group_name_value)
 
                 detailed_records.append(
@@ -1251,7 +1240,6 @@ class NetworkGroupConsolidator:
             try:
                 # Extract all ASNs using recursive function
                 asns_data = group.get("asns", [])
-                # Fast path: a flat list of ASNs (what _extract_asns keeps of it)
                 if type(asns_data) is list and all(
                     type(a) is int and a >= 0 for a in asns_data
                 ):
@@ -1557,9 +1545,6 @@ class NetworkGroupConsolidator:
             for peeringdb_org in peeringdb_orgs:
                 peeringdb_org_to_groups[peeringdb_org].append(i)
 
-        # Merge clusters: connected components of the groups that share a
-        # PeeringDB org (union-find over group indices, so a PeeringDB org that
-        # touches two clusters joins them and no group ends up in two clusters)
         shared = [idx for idx in peeringdb_org_to_groups.values() if len(idx) > 1]
         uf = _UnionFind()
         for group_indices in shared:
