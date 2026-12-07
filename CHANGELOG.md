@@ -55,6 +55,14 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   lower `max_workers` or raise `ulimit -n`.
 - Scraper errors are reported as the underlying exception (for example
   `404 Client Error: ...`) instead of tenacity's `RetryError[...]` wrapper.
+- `website` group ids are derived with SHA-256 of the website (`website_<16 hex>`)
+  instead of Python's `hash()`, which is salted per process, so the same website gets
+  the same id in every run and `merge_guard_review` files can be compared between runs.
+- `scripts/evaluate_merge_guard.py` replays a configuration the way a new run would: it
+  rebuilds `website` groups from the replayed PeeringDB data (so
+  `peeringdb_asn_exclusions` and the blocklists apply to them) and drops the notes
+  groups of ASNs in `asn_blocklist`. Before, stored groups were replayed as they were,
+  which made new exclusions look ineffective on old runs.
 
 ### Changed (results)
 
@@ -151,6 +159,12 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   2025-09-29 inputs with the guard on: "Vedege SAS", 8 unrelated personal networks
   (`as200676.net`, `*.bgp.tools`, `t-w.dev`, ...) joined by one favicon, falls apart
   into its members. No change with the guard off.
+- The final pass that merges groups sharing a PeeringDB organization is now transitive.
+  When a PeeringDB organization touched two groups that were each already being merged
+  with others, it was added to the first cluster only: the two clusters stayed apart
+  and the shared group was written twice, so its ASNs appeared in two final groups.
+  It now uses a union-find over the groups. No preserved run triggers it (no ASN is in
+  two final groups on the 2025-09-29 inputs); listed here because it can change groups.
 
 ## [1.3.0] - 2026-11-18
 

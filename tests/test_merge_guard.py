@@ -296,3 +296,66 @@ def test_lookup_service_favicon_is_rejected():
     assert record["decision"] == "rejected"
     assert record["third_party"] == [216072, 216073]
     assert record["dropped"] == sorted(sites)
+
+
+def test_peeringdb_pass_is_transitive():
+    """B1: a PeeringDB organization touching two merge clusters joins them.
+
+    Processed in the order P1 (g0, g3), P2 (g1, g2), P3 (g2, g3): P3 used to be
+    merged into the first cluster only, so g2 came out twice.
+    """
+    net = ASNetwork()
+    for pdb_org, asns in {"P1": [10, 40], "P2": [20, 30], "P3": [31, 41]}.items():
+        for asn in asns:
+            net.as_to_peeringdb_org[asn] = pdb_org
+            net.peeringdb_org_to_as[pdb_org].add(asn)
+    groups = [
+        {
+            "group_id": [f"g{i}"],
+            "group_name": [f"g{i}"],
+            "asns": asns,
+            "asn_details": [],
+            "sources": ["whois"],
+        }
+        for i, asns in enumerate([[10], [20], [30, 31], [40, 41]])
+    ]
+    merged = NetworkGroupConsolidator(net)._merge_peeringdb_organizations(groups)
+    assert [sorted(g["asns"]) for g in merged] == [[10, 20, 30, 31, 40, 41]]
+
+
+def test_website_group_ids_are_stable():
+    """Website group ids do not depend on the process (hash() is salted)."""
+    import hashlib
+
+    from borges.pipeline.stages import NetworkGroupConsolidationStage
+
+    net = ASNetwork()
+    net.website_to_as["https://example.net"] = {64511, 3356}
+    NetworkGroupConsolidationStage(
+        "network_consolidation", {"processing": {}}
+    )._create_website_network_groups(net)
+    [website_group] = net.network_groups
+    digest = hashlib.sha256(b"https://example.net").hexdigest()[:16]
+    assert website_group.group_id == f"website_{digest}"
+
+
+def test_replay_drops_notes_of_blocklisted_sources():
+    """B5: scripts/evaluate_merge_guard.py honors asn_blocklist like a new run."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parent.parent / "scripts" / "evaluate_merge_guard.py"
+    spec = importlib.util.spec_from_file_location("evaluate_merge_guard", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+
+    net = _orgs_network({"ORG-CHERRY": [216444, 59642], "ORG-LUMEN": [3356]}, [])
+    blocked = {216444}
+    notes = group("llm_relationship_216444", "llm_detected", [216444, 60068, 3356])
+    regex = group("regex_relationship_216444", "regex_detected", [216444, 3356])
+    whois = group("llm_relationship_216444", "llm_detected", [216444, 59642])
+    other = group("llm_relationship_3356", "llm_detected", [3356, 3549])
+    assert script._notes_group_of_blocked_source(notes, net, blocked)
+    assert script._notes_group_of_blocked_source(regex, net, blocked)
+    assert not script._notes_group_of_blocked_source(whois, net, blocked)
+    assert not script._notes_group_of_blocked_source(other, net, blocked)

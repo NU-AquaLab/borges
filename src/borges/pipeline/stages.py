@@ -1,5 +1,6 @@
 """Pipeline stages for AS network analysis."""
 
+import hashlib
 import json
 import glob
 import pickle
@@ -1189,7 +1190,9 @@ class NetworkGroupConsolidationStage(PipelineStage):
 
                 # Create NetworkGroup
                 group = NetworkGroup(
-                    group_id=f"website_{hash(website)}",
+                    # Same id in every run (hash() of a str is salted per process)
+                    group_id="website_"
+                    + hashlib.sha256(website.encode()).hexdigest()[:16],
                     group_type="website",
                     asns=asn_list,
                     common_attribute=website,
