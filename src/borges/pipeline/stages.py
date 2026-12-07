@@ -159,6 +159,12 @@ class LoadDataStage(PipelineStage):
 
     def run(self, context: Dict[str, Any]) -> PipelineResult:
         """Load data into AS network."""
+        # Parsing allocates millions of small objects: automatic collections
+        # would traverse them again and again
+        with paused_gc():
+            return self._load(context)
+
+    def _load(self, context: Dict[str, Any]) -> PipelineResult:
         start_time = datetime.utcnow()
         logger.info(f"Starting {self.name}")
 
@@ -1050,6 +1056,10 @@ class WHOISProcessingStage(PipelineStage):
 
     def run(self, context: Dict[str, Any]) -> PipelineResult:
         """Process WHOIS data."""
+        with paused_gc():
+            return self._process(context)
+
+    def _process(self, context: Dict[str, Any]) -> PipelineResult:
         start_time = datetime.utcnow()
         logger.info(f"Starting {self.name}")
 
