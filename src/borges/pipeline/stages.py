@@ -1258,9 +1258,10 @@ class NetworkGroupConsolidationStage(PipelineStage):
                 merge_guard=processing_config.get("merge_guard"),
             )
 
-            # Create consolidated groups DataFrames
-            summary_df = consolidator.create_summary_dataframe()
-            detailed_df = consolidator.create_detailed_dataframe()
+            # Consolidate once and build both DataFrames from the result
+            groups = consolidator.consolidate_groups()
+            summary_df = consolidator.create_summary_dataframe(groups)
+            detailed_df = consolidator.create_detailed_dataframe(groups)
 
             # Store results in context
             context["consolidated_groups_summary"] = summary_df

@@ -1166,13 +1166,18 @@ class NetworkGroupConsolidator:
 
         return formatted_groups
 
-    def create_summary_dataframe(self) -> pd.DataFrame:
+    def create_summary_dataframe(
+        self, groups: Optional[List[Dict]] = None
+    ) -> pd.DataFrame:
         """Create summary DataFrame of consolidated groups.
+
+        Args:
+            groups: Output of ``consolidate_groups()``; computed when omitted
 
         Returns:
             DataFrame with group summaries
         """
-        consolidated = self.consolidate_groups()
+        consolidated = self.consolidate_groups() if groups is None else groups
 
         summary_records = []
         for group in consolidated:
@@ -1195,13 +1200,18 @@ class NetworkGroupConsolidator:
 
         return pd.DataFrame(summary_records)
 
-    def create_detailed_dataframe(self) -> pd.DataFrame:
+    def create_detailed_dataframe(
+        self, groups: Optional[List[Dict]] = None
+    ) -> pd.DataFrame:
         """Create detailed DataFrame with one row per ASN.
+
+        Args:
+            groups: Output of ``consolidate_groups()``; computed when omitted
 
         Returns:
             DataFrame with detailed ASN information
         """
-        consolidated = self.consolidate_groups()
+        consolidated = self.consolidate_groups() if groups is None else groups
 
         detailed_records = []
         for group in consolidated:

@@ -727,3 +727,40 @@ def test_consolidation_is_repeatable(enabled):
     first_review = consolidator.merge_guard_review
     assert consolidator.consolidate_groups() == first
     assert consolidator.merge_guard_review == first_review
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["guard_off", "guard_on"])
+def test_stage_consolidates_once(enabled, tmp_path, monkeypatch):
+    """The stage builds both DataFrames from one consolidate_groups() call."""
+    import pandas as pd
+
+    from borges.pipeline.stages import NetworkGroupConsolidationStage
+
+    calls = []
+    consolidate_groups = NetworkGroupConsolidator.consolidate_groups
+
+    def counting(self):
+        calls.append(self)
+        return consolidate_groups(self)
+
+    monkeypatch.setattr(NetworkGroupConsolidator, "consolidate_groups", counting)
+    guard = {"enabled": enabled, "peeringdb_tie_guard": True}
+    config = {
+        "processing": {"asn_blocklist": [14], "merge_guard": guard},
+        "paths": {"output_dir": str(tmp_path)},
+    }
+    net = _pinned_network()
+    context = {"as_network": net}
+    stage = NetworkGroupConsolidationStage("network_consolidation", config)
+    assert stage.run(context).status == "success"
+    assert len(calls) == 1
+
+    # Same DataFrames as two separate calls, as the stage used to make them
+    fresh = NetworkGroupConsolidator(net, blocklist={14}, merge_guard=guard)
+    pd.testing.assert_frame_equal(
+        context["consolidated_groups_summary"], fresh.create_summary_dataframe()
+    )
+    pd.testing.assert_frame_equal(
+        context["consolidated_groups_detailed"], fresh.create_detailed_dataframe()
+    )
+    assert context["merge_guard_review"] == fresh.merge_guard_review
