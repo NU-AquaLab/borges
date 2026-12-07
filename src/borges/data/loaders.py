@@ -110,11 +110,18 @@ class PeeringDBLoader:
 
         return df
 
-    def load_to_as_network(self, as_network: Optional[ASNetwork] = None) -> ASNetwork:
+    def load_to_as_network(
+        self,
+        as_network: Optional[ASNetwork] = None,
+        networks: Optional[pd.DataFrame] = None,
+    ) -> ASNetwork:
         """Load PeeringDB data into AS network structure.
 
         Args:
             as_network: Existing AS network to add to (creates new if None)
+            networks: The frame ``load_networks()`` returned for this file. Pass
+                it when the caller needs that frame too, so the ~100 MB JSON
+                dump is parsed once; it is read, not modified.
 
         Returns:
             AS network with loaded data
@@ -122,7 +129,7 @@ class PeeringDBLoader:
         if as_network is None:
             as_network = ASNetwork()
 
-        df = self.load_networks()
+        df = self.load_networks() if networks is None else networks
 
         for _, row in df.iterrows():
             as_info = AutonomousSystem(
@@ -159,6 +166,9 @@ class WHOISLoader:
 
         # Detect format based on file extension
         self.format = "json" if str(self.file_path).endswith(".json") else "text"
+        # parse_as2org_file() result and the (size, mtime) of the file it read
+        self._tables: Optional[tuple[pd.DataFrame, pd.DataFrame]] = None
+        self._tables_stat: Optional[tuple[int, int]] = None
 
     def parse_json_as2org_file(self) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Parse JSON AS2Org file.
@@ -222,12 +232,24 @@ class WHOISLoader:
 
         The two data types are divided by lines that start with '# format:'
 
+        The file is parsed once per loader: later calls return the same two
+        frames, which callers must not modify, unless the file has changed.
+
         Returns:
             Tuple of (as_df, org_df) DataFrames
         """
-        # Route to appropriate parser based on format
-        if self.format == "json":
-            return self.parse_json_as2org_file()
+        st = self.file_path.stat()
+        stat = (st.st_size, st.st_mtime_ns)
+        if self._tables is None or self._tables_stat != stat:
+            if self.format == "json":
+                self._tables = self.parse_json_as2org_file()
+            else:
+                self._tables = self._parse_text_as2org_file()
+            self._tables_stat = stat
+        return self._tables
+
+    def _parse_text_as2org_file(self) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Parse the pipe-separated AS2Org format (see ``parse_as2org_file``)."""
         with open(self.file_path, "r", encoding="utf-8") as f:
             lines = f.readlines()
 

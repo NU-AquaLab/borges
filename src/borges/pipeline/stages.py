@@ -85,6 +85,14 @@ def find_input_file(config_path: str, input_dir: Path) -> Optional[Path]:
     return None
 
 
+def _same_file(a: Optional[Path], b: Path) -> bool:
+    """Whether ``a`` and ``b`` name the same existing file."""
+    try:
+        return a is not None and Path(a).samefile(b)
+    except OSError:
+        return False
+
+
 class PipelineStage:
     """Base class for pipeline stages."""
 
@@ -181,7 +189,8 @@ class LoadDataStage(PipelineStage):
 
             logger.info(f"Loading PeeringDB from {peeringdb_path}")
             pdb_loader = PeeringDBLoader(peeringdb_path)
-            as_network = pdb_loader.load_to_as_network(as_network)
+            peeringdb_df = pdb_loader.load_networks()
+            as_network = pdb_loader.load_to_as_network(as_network, peeringdb_df)
 
             # Load WHOIS data if available with flexible file finding
             if "whois" in input_overrides:
@@ -197,6 +206,8 @@ class LoadDataStage(PipelineStage):
                 logger.info(f"Loading WHOIS from {whois_path}")
                 whois_loader = WHOISLoader(whois_path)
                 as_network = whois_loader.load_to_as_network(as_network)
+                # WHOISProcessingStage reuses the parsed file
+                context["whois_loader"] = whois_loader
             else:
                 logger.info(
                     f"WHOIS file not found (searched for patterns matching: {whois_config_path}), skipping"
@@ -204,7 +215,6 @@ class LoadDataStage(PipelineStage):
 
             # Store in context
             context["as_network"] = as_network
-            peeringdb_df = pdb_loader.load_networks()
             context["peeringdb_df"] = peeringdb_df
 
             # Validate loaded data
@@ -1069,8 +1079,10 @@ class WHOISProcessingStage(PipelineStage):
 
             as_network = context["as_network"]
 
-            # Load WHOIS data
-            loader = WHOISLoader(whois_path)
+            # Load WHOIS data, reusing the file load_data parsed
+            loader = context.pop("whois_loader", None)
+            if not _same_file(getattr(loader, "file_path", None), whois_path):
+                loader = WHOISLoader(whois_path)
             df = loader.load()
 
             # Initialize analyzer
