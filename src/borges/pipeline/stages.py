@@ -425,10 +425,12 @@ class RedirectAnalysisStage(PipelineStage):
                 # Create URL to ASN mapping
                 url_to_asn = {}
                 if "asn" in df.columns and "website" in df.columns:
-                    for _, row in df.iterrows():
-                        if pd.notna(row.get("website")):
-                            url = row["website"]
-                            asn = row["asn"]
+                    for url, url_ok, asn in zip(
+                        df["website"].tolist(),
+                        df["website"].notna().tolist(),
+                        df["asn"].tolist(),
+                    ):
+                        if url_ok:
                             if url not in url_to_asn:
                                 url_to_asn[url] = []
                             url_to_asn[url].append(asn)
