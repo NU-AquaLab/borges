@@ -39,6 +39,14 @@ class _UnionFind:
 
 logger = logging.getLogger(__name__)
 
+# Group types read from the same PeeringDB notes/aka text: one source of
+# evidence, so the merge guard never lets one corroborate the other
+_SIGNAL_FAMILY = {"regex_detected": "llm_detected"}
+
+
+def _signal_family(group_type: str) -> str:
+    return _SIGNAL_FAMILY.get(group_type, group_type)
+
 
 class NetworkGroupConsolidator:
     """Consolidate network groups from different analysis sources."""
@@ -432,7 +440,8 @@ class NetworkGroupConsolidator:
 
         Two organizations are corroborated for signal ``t`` when WHOIS
         organizations (and, optionally, PeeringDB organizations) plus analysis
-        groups of any type other than ``t`` connect them.
+        groups of any type other than ``t`` connect them. ``llm_detected`` and
+        ``regex_detected`` come from the same notes and count as one type.
         """
         for signal in {g.group_type for g in groups}:
             uf = _UnionFind()
@@ -442,7 +451,7 @@ class NetworkGroupConsolidator:
                 for asns in self.as_network.peeringdb_org_to_as.values():
                     uf.union_all(self._filter_blocked_asns(sorted(asns)))
             for group in groups:
-                if group.group_type != signal:
+                if _signal_family(group.group_type) != _signal_family(signal):
                     uf.union_all(self._filter_blocked_asns(group.asns))
             self._corroboration[signal] = uf
 
@@ -468,9 +477,10 @@ class NetworkGroupConsolidator:
         if not self.merge_guard.enabled:
             return False
         types = {g.group_type for g in groups}
-        if len(types) > 1:
+        if len({_signal_family(t) for t in types}) > 1:
             return False
-        signal = next(iter(types))
+        # The same ASNs from the LLM and from the regex: the LLM's rule applies
+        signal = "llm_detected" if "llm_detected" in types else next(iter(types))
         unverified_weak = signal in self.merge_guard.weak_signals and not any(
             g.metadata.get("brand_verified") for g in groups
         )

@@ -28,7 +28,8 @@ Traced examples:
 | Relationship the LLM extracted from notes (`llm_detected`) | May not join two **large** organizations (≥ 10 ASNs) alone |
 | PeeringDB-organization pass | Optional (`peeringdb_tie_guard`, **off**): ignore single-ASN ties where WHOIS disagrees (the AS4004 pattern) |
 
-"Alone" means no link of a *different* type connects the same organizations. WHOIS
+"Alone" means no link of a *different* type connects the same organizations
+(`llm_detected` and `regex_detected` come from the same notes and count as one type). WHOIS
 organizations and PeeringDB organizations (the paper's OID_W and OID_P) count as such
 links (`corroborate_with_peeringdb`, on). Every decision is written to
 `data/output/merge_guard_review_<timestamp>.json`. The extraction step itself is

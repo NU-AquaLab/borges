@@ -359,3 +359,15 @@ def test_replay_drops_notes_of_blocklisted_sources():
     assert script._notes_group_of_blocked_source(regex, net, blocked)
     assert not script._notes_group_of_blocked_source(whois, net, blocked)
     assert not script._notes_group_of_blocked_source(other, net, blocked)
+
+
+def test_llm_and_regex_groups_do_not_corroborate_each_other():
+    """Both come from notes text: one is not a second signal for the other."""
+    groups = [
+        group("llm_relationship_7", "llm_detected", [1, 2, 21], "notes of AS1"),
+        group("regex_relationship_7", "regex_detected", [3, 22], "notes of AS3"),
+    ]
+    partition, review = _consolidate(TWO_ORGS, groups, enabled=True)
+    assert not together(partition, [1, 21])
+    blocked = {r["group_id"] for r in review if r["decision"] == "blocked_bridge"}
+    assert blocked == {"llm_relationship_7", "regex_relationship_7"}

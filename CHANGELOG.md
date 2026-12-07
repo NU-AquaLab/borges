@@ -108,12 +108,17 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   was KACST (Saudi Arabia) plus the University of Delaware, joined by AS211764's note
   "except PEER-AS1&AS2"; it is now KACST (5 ASNs) and the University of Delaware
   (2 ASNs). "DNS-OARC" (51 ASNs, 13 organizations: NIX.CZ, TorIX, Ninja-IX, United-IX,
-  Hivane and other IXPs that each host an AS112 node) splits back into its members.
-  AS65000 (private use) leaves "Xfiber Internet".
+  Hivane and other IXPs that each host an AS112 node) splits back into its members:
+  DNS-OARC is 2 ASNs, Ninja-IX 30, NIX.CZ 4, TorIX 3, ... AS65000 (private use) leaves
+  "Xfiber Internet" (17 to 16 ASNs). In all, 11 ASNs leave 11 of the 766 notes
+  relationships (8 of them AS112) and 8 relationships become empty. Groups spanning 10
+  or more WHOIS organizations: 33 to 32 with the merge guard off, 15 to 14 with it on
+  (offline replay of the stored relationships, see `scripts/evaluate_merge_guard.py`).
 - ASNs that only the regex finds in `notes`/`aka` are kept apart from the LLM's answer.
   The regex reads every `AS<n>` in the text, so upstream and peer lists ("Peering with:
   Datacamp AS60068; Lumen AS3356") became siblings whatever the LLM said; in the
-  published 2025-09-29 run 189 of 766 notes relationships existed only because of it.
+  published 2025-09-29 run 190 of 766 notes relationships existed only because of it
+  (the stored confidence shows where the LLM returned nothing).
   `ASRelationship` records `llm_asns` and `regex_only_asns` (also written to the
   `relationships` output), and each relationship now gives an `llm_detected` group with
   the LLM's ASNs and a new `regex_detected` group with the regex-only ones. WHOIS
@@ -121,14 +126,19 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   `llm_detected` counts only notes relationships again. `regex_detected` is a weak
   signal of the merge guard (`merge_guard.weak_signals`): it can still attach a lone
   ASN to an organization but, with the guard on, cannot join two organizations of 2 or
-  more ASNs unless another kind of evidence connects them. **With the guard off (the
-  default) the groups are the same as before**; only `sources` (`notes_regex`) and group
-  ids change. With the guard on, examples on the 2025-09-29 inputs: Quad9's note listing
-  its hosts (PCH AS42, i3D, EdgeUno, ...) and QIX's transit donors no longer join
-  Netnod, PCH, Quad9, RIPE NCC and others into one 61-ASN group spanning 21 WHOIS
-  organizations; St. Joseph Cable's upstreams (PLDT AS9299, Infinivan AS135607) no
-  longer join PLDT to BBIX. True links that only the regex found and that join two
-  multi-ASN organizations are lost too, e.g. AS8404 and AS6830 (both Liberty Global).
+  more ASNs unless another kind of evidence connects them. The guard counts
+  `llm_detected` and `regex_detected` as one kind of evidence, since both come from the
+  same notes, so one never corroborates the other. **With the guard off (the default)
+  the groups are the same as before** (verified on the 2025-09-29 inputs); only
+  `sources` (`notes_regex`) and group ids change. With the guard on, on the 2025-09-29
+  inputs (after the change above), 9 regex-only groups are blocked and groups spanning
+  10 or more WHOIS organizations go from 14 to 12. Blocked and false: Quad9's note
+  listing its hosts (PCH AS42, i3D, EdgeUno, ...) and QIX's transit donors (the group of
+  Netnod, PCH, Quad9, RIPE NCC and others, 24 ASNs / 14 organizations with the guard on,
+  61 / 21 off, becomes Quad9 3 ASNs and PCH 4), iFog's "infrastructure from either
+  AS34927 or AS58299", IT Prosteer's and AS203020's upstreams. Blocked and true (lost):
+  AS8404 and AS6830 (both Liberty Global, "part of AS-AORTA"), AS29551 and AS31025
+  (aixit, part of IAG); AS4770 and AS55736 is unverified.
 - The favicon stage reads the vision model's verdict instead of looking for phrases.
   It kept a favicon group whenever the answer contained "same organization", "related",
   "belong to", "claro", "telmex" or similar, so "REJECT — NOT THE SAME ORGANIZATION"
@@ -155,10 +165,14 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
 - Merge guard (when enabled): in a `favicon_match` group, ASNs whose website matches
   `merge_guard.third_party_website_patterns` (`bgp.tools`, `rdap.`, ...) are dropped and
   the rest of the group is split by brand, as was already done for `website` groups. A
-  lookup service's favicon says nothing about the networks listed there. Example on the
-  2025-09-29 inputs with the guard on: "Vedege SAS", 8 unrelated personal networks
-  (`as200676.net`, `*.bgp.tools`, `t-w.dev`, ...) joined by one favicon, falls apart
-  into its members. No change with the guard off.
+  lookup service's favicon says nothing about the networks listed there. On the
+  2025-09-29 inputs with the guard on, 4 favicon groups change: "Vedege SAS", 8
+  unrelated personal networks whose websites are `bgp.tools` pages, and 4 LACNIC
+  networks whose websites are `rdap.lacnic.net` pages fall apart into their members;
+  "ARIN Operations" (91 ASNs) was ARIN plus the Navy Network Information Center, whose
+  AS1988 and AS1989 list `rdap.arin.net` as website, and is now NNIC (85 ASNs) and ARIN
+  (6 ASNs); a `bgp.he.net` page leaves a Hurricane Electric group. No change with the
+  guard off.
 - The final pass that merges groups sharing a PeeringDB organization is now transitive.
   When a PeeringDB organization touched two groups that were each already being merged
   with others, it was added to the first cluster only: the two clusters stayed apart
