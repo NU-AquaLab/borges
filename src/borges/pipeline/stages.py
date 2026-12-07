@@ -19,6 +19,7 @@ from ..analyzers import (
     RedirectAnalyzer,
     WHOISAnalyzer,
 )
+from ..analyzers.network_consolidator import paused_gc
 from ..data import (
     DataAggregator,
     DataCleaner,
@@ -918,8 +919,6 @@ class FaviconAnalysisStage(PipelineStage):
                         f"{time.time() - step_started:.0f} s"
                     )
 
-                    # Keep the groups whose answer accepts them, in the original
-                    # order (FaviconAnalyzer parses the VERDICT line)
                     for (favicon_hash, asn_list, domains, _), favicon_analysis in zip(
                         pending, favicon_analyses
                     ):
@@ -927,7 +926,6 @@ class FaviconAnalysisStage(PipelineStage):
                             llm_organizational_matches += 1
                             asns = [item["asn"] for item in asn_list]
 
-                            # Create NetworkGroup with complete traceability
                             favicon_hash_to_asns[favicon_hash] = asns
                             favicon_hash_to_urls[favicon_hash] = domains
 
@@ -1258,9 +1256,10 @@ class NetworkGroupConsolidationStage(PipelineStage):
                 merge_guard=processing_config.get("merge_guard"),
             )
 
-            # Create consolidated groups DataFrames
-            summary_df = consolidator.create_summary_dataframe()
-            detailed_df = consolidator.create_detailed_dataframe()
+            with paused_gc():
+                groups = consolidator.consolidate_groups()
+                summary_df = consolidator.create_summary_dataframe(groups)
+                detailed_df = consolidator.create_detailed_dataframe(groups)
 
             # Store results in context
             context["consolidated_groups_summary"] = summary_df

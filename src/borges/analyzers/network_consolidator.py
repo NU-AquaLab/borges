@@ -1,11 +1,11 @@
 """Consolidate network groups from different sources."""
 
-import json
+import contextlib
+import functools
+import gc
 import logging
 import traceback
 from collections import defaultdict
-from datetime import datetime
-from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple, Union
 
 import pandas as pd
@@ -16,6 +16,52 @@ from ..models import ASNetwork, NetworkGroup
 
 # Bundled public suffix list only: no network access, deterministic results
 _TLD_EXTRACT = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
+
+
+@contextlib.contextmanager
+def paused_gc():
+    """Pause the cyclic garbage collector for the duration of the block.
+
+    Consolidation allocates a few hundred thousand dicts, lists and sets while
+    the whole AS network is alive: each automatic collection then traverses
+    that large heap, and on real inputs this took more than half of the
+    consolidation time. Reference counting still frees memory; reference
+    cycles left behind are collected after the block.
+    """
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
+
+
+@functools.lru_cache(maxsize=1 << 16)
+def _domain_label(url: str) -> str:
+    """Alphanumeric part of the registrable domain name of ``url``, lowercased."""
+    return "".join(ch for ch in _TLD_EXTRACT(url).domain.lower() if ch.isalnum())
+
+
+_CLASS_LACKS: Dict[Tuple[type, str], bool] = {}
+
+
+def _optional_attr(obj, name: str):
+    """``getattr(obj, name, None)`` without pydantic's slow missing-attribute path.
+
+    Pydantic models raise (and catch) an AttributeError for every missing
+    attribute; skip the lookup when neither the class, its fields nor the
+    instance's extra fields know the name.
+    """
+    cls = type(obj)
+    lacks = _CLASS_LACKS.get((cls, name))
+    if lacks is None:
+        fields = getattr(cls, "__pydantic_fields__", None)
+        lacks = fields is not None and name not in fields and not hasattr(cls, name)
+        _CLASS_LACKS[(cls, name)] = lacks
+    if lacks and name not in (getattr(obj, "__pydantic_extra__", None) or {}):
+        return None
+    return getattr(obj, name, None)
 
 
 class _UnionFind:
@@ -39,8 +85,6 @@ class _UnionFind:
 
 logger = logging.getLogger(__name__)
 
-# Group types read from the same PeeringDB notes/aka text: one source of
-# evidence, so the merge guard never lets one corroborate the other
 _SIGNAL_FAMILY = {"regex_detected": "llm_detected"}
 
 
@@ -76,6 +120,7 @@ class NetworkGroupConsolidator:
         # One record per analysis group the guard split, rejected or blocked
         self.merge_guard_review: List[Dict] = []
         self._corroboration: Dict[str, "_UnionFind"] = {}
+        self._asn_index: Dict[int, Tuple[Dict, List[int], Set[int]]] = {}
 
     def _filter_blocked_asns(self, asns: List[int]) -> List[int]:
         """Filter out blocked ASNs from a list.
@@ -101,6 +146,8 @@ class NetworkGroupConsolidator:
         """
         if not asns_data:
             return []
+        if type(asns_data) is list and all(type(a) is int and a > 0 for a in asns_data):
+            return list(asns_data)
 
         flattened = []
         if isinstance(asns_data, (list, tuple)):
@@ -130,57 +177,27 @@ class NetworkGroupConsolidator:
         Returns:
             List of consolidated organization records
         """
-        # FORENSIC DEBUG - REMOVE AFTER INVESTIGATION
-        # logger.info("FORENSIC: Starting consolidation process")
+        with paused_gc():
+            return self._consolidate_groups()
 
+    def _consolidate_groups(self) -> List[Dict]:
         self.merge_guard_review = []
+        self._asn_index = {}
 
         # Start with organization-based groups from WHOIS/PeeringDB
         consolidated = self._create_base_organizations()
 
-        # FORENSIC DEBUG - REMOVE AFTER INVESTIGATION
-        # self.forensic_logger.log_stage("base_organizations", consolidated,
-        #                              "Base organizations from WHOIS/PeeringDB data")
-
         # Merge additional groups from various sources
         self._merge_analysis_groups(consolidated)
 
-        # FORENSIC DEBUG - REMOVE AFTER INVESTIGATION
-        # self.forensic_logger.log_stage("after_analysis_merge", consolidated,
-        #                              "After merging analysis groups (LLM, website, etc.)")
-
         # Convert to final format and deduplicate by ASN set
         formatted_groups = self._format_consolidated_groups(consolidated)
-
-        # FORENSIC DEBUG - REMOVE AFTER INVESTIGATION
-        # Convert formatted_groups list to dict for logging
-        formatted_dict = {
-            f"formatted_{i}": group for i, group in enumerate(formatted_groups)
-        }
-        # self.forensic_logger.log_stage("formatted_groups", formatted_dict,
-        #                              "After formatting for deduplication")
-
         deduplicated_groups = self._deduplicate_by_asn_set(formatted_groups)
-
-        # FORENSIC DEBUG - REMOVE AFTER INVESTIGATION
-        dedup_dict = {
-            f"dedup_{i}": group for i, group in enumerate(deduplicated_groups)
-        }
-        # self.forensic_logger.log_stage("deduplicated_groups", dedup_dict,
-        #                              "After deduplication by ASN set")
 
         # Merge groups that share original PeeringDB organizations
         final_groups = self._merge_peeringdb_organizations(deduplicated_groups)
 
-        # FORENSIC DEBUG - REMOVE AFTER INVESTIGATION
-        final_dict = {f"final_{i}": group for i, group in enumerate(final_groups)}
-        # self.forensic_logger.log_stage("final_consolidated", final_dict,
-        #                              "Final consolidated groups after PeeringDB merge")
-        #
-        # # Save complete forensic summary
-        # summary_file = self.forensic_logger.save_final_summary()
-        # logger.info(f"FORENSIC: Complete consolidation trace saved to {summary_file}")
-
+        self._asn_index = {}
         return final_groups
 
     def _create_base_organizations(self) -> Dict[str, Dict]:
@@ -229,8 +246,8 @@ class NetworkGroupConsolidator:
                 "sources": ["whois_peeringdb"],
                 "metadata": {
                     "org_id": org_id,
-                    "country": getattr(org, "country", None),
-                    "source": getattr(org, "source", None),
+                    "country": _optional_attr(org, "country"),
+                    "source": _optional_attr(org, "source"),
                 },
             }
 
@@ -290,9 +307,7 @@ class NetworkGroupConsolidator:
         """
         if not url:
             return None
-        label = "".join(
-            ch for ch in _TLD_EXTRACT(str(url)).domain.lower() if ch.isalnum()
-        )
+        label = _domain_label(str(url))
         if not label:
             return None
         prefix = label[: self.merge_guard.brand_prefix_length]
@@ -443,17 +458,23 @@ class NetworkGroupConsolidator:
         groups of any type other than ``t`` connect them. ``llm_detected`` and
         ``regex_detected`` come from the same notes and count as one type.
         """
+        base = _UnionFind()
+        for org in self.as_network.organizations.values():
+            base.union_all(self._filter_blocked_asns(org.asns))
+        if self.merge_guard.corroborate_with_peeringdb:
+            for asns in self.as_network.peeringdb_org_to_as.values():
+                base.union_all(self._filter_blocked_asns(sorted(asns)))
+        by_family: Dict[str, _UnionFind] = {}
         for signal in {g.group_type for g in groups}:
-            uf = _UnionFind()
-            for org in self.as_network.organizations.values():
-                uf.union_all(self._filter_blocked_asns(org.asns))
-            if self.merge_guard.corroborate_with_peeringdb:
-                for asns in self.as_network.peeringdb_org_to_as.values():
-                    uf.union_all(self._filter_blocked_asns(sorted(asns)))
-            for group in groups:
-                if _signal_family(group.group_type) != _signal_family(signal):
-                    uf.union_all(self._filter_blocked_asns(group.asns))
-            self._corroboration[signal] = uf
+            family = _signal_family(signal)
+            if family not in by_family:
+                uf = _UnionFind()
+                uf.parent = dict(base.parent)
+                for group in groups:
+                    if _signal_family(group.group_type) != family:
+                        uf.union_all(self._filter_blocked_asns(group.asns))
+                by_family[family] = uf
+            self._corroboration[signal] = by_family[family]
 
     def _blocks_bridge(
         self,
@@ -479,7 +500,6 @@ class NetworkGroupConsolidator:
         types = {g.group_type for g in groups}
         if len({_signal_family(t) for t in types}) > 1:
             return False
-        # The same ASNs from the LLM and from the regex: the LLM's rule applies
         signal = "llm_detected" if "llm_detected" in types else next(iter(types))
         unverified_weak = signal in self.merge_guard.weak_signals and not any(
             g.metadata.get("brand_verified") for g in groups
@@ -558,30 +578,26 @@ class NetworkGroupConsolidator:
         return kept
 
     def _merge_analysis_groups(self, consolidated: Dict[str, Dict]) -> None:
-        import traceback
-
         assigned_asns = set()
-        for group_id, group in consolidated.items():
-            try:
-                # Safely flatten ASN data to prevent unhashable type errors
-                safe_asns = self._safe_flatten_asns(group["asns"])
-                assigned_asns.update(safe_asns)
-            except Exception as e:
-                logger.debug(f"Exception processing consolidated group {group_id}: {e}")
-                logger.debug(f"Traceback: {traceback.format_exc()}")
-                logger.debug(f"Group ASNs data: {repr(group.get('asns', 'MISSING'))}")
-                raise
         org_asn_cache: Dict[str, set] = {}
         asn_to_orgs: Dict[int, set] = {}
         for org_id, org_group in consolidated.items():
-            org_asns = set(self._safe_flatten_asns(org_group.get("asns", [])))
+            try:
+                org_asns = set(self._safe_flatten_asns(org_group["asns"]))
+            except Exception as e:
+                logger.debug(f"Exception processing consolidated group {org_id}: {e}")
+                logger.debug(f"Traceback: {traceback.format_exc()}")
+                logger.debug(
+                    f"Group ASNs data: {repr(org_group.get('asns', 'MISSING'))}"
+                )
+                raise
+            assigned_asns.update(org_asns)
             org_asn_cache[org_id] = org_asns
             for a in org_asns:
                 asn_to_orgs.setdefault(a, set()).add(org_id)
         # Group analysis groups by ASN sets to detect multi-source agreement
         asn_set_to_groups = {}
         blocked_groups_skipped = 0
-        # blocked_asns_attempted = set()  # Track which blocked ASNs were in analysis groups
 
         analysis_groups = self._guarded_analysis_groups()
         if self.merge_guard.enabled:
@@ -628,10 +644,6 @@ class NetworkGroupConsolidator:
             # it cannot overlap with any consolidated org, so skip scanning consolidated entirely.
             group_asn_set = set(safe_group_asns)
             if not (group_asn_set & assigned_asns):
-                # new_org_id = f"analysis_org_{len(groups)}sources_{representative_group.group_id}"
-                # consolidated[new_org_id] = self._create_multisource_analysis_group(groups, safe_group_asns)
-                # assigned_asns.update(group_asn_set)
-                # continue
                 new_org_id = (
                     f"analysis_org_{len(groups)}sources_{representative_group.group_id}"
                 )
@@ -646,13 +658,6 @@ class NetworkGroupConsolidator:
                 continue
 
             # Find overlapping organizations with pure ASN overlap
-            # overlapping_orgs = []
-            # for org_id, org_group in consolidated.items():
-            #     safe_org_asns = self._safe_flatten_asns(org_group['asns'])
-            #     overlap = group_asn_set & set(safe_org_asns)
-            #     if overlap:
-            #         overlapping_orgs.append((org_id, org_group, overlap))
-            # group_asn_set = set(safe_group_asns)
 
             # Candidate orgs are only those that share at least one ASN
             candidate_org_ids = set()
@@ -759,36 +764,15 @@ class NetworkGroupConsolidator:
         if "merge_provenance" not in org_group:
             org_group["merge_provenance"] = []
 
-        # # FORENSIC DEBUG: Enhanced provenance tracking
-        # analysis_group_asns = set(self._safe_flatten_asns(getattr(analysis_group, 'asns', [])))
-        # mega_asns_from_analysis = analysis_group_asns & MEGA_GROUP_ASNS
-        # blocked_asns_from_analysis = analysis_group_asns & self.blocklist
-        # key_targets_from_analysis = {asn: KEY_TARGET_ASNS[asn] for asn in analysis_group_asns if asn in KEY_TARGET_ASNS}
-
         provenance_entry = {
             "group_type": getattr(analysis_group, "group_type", "unknown"),
             "asn_overlap_count": len(overlap),
             "overlapping_asns": sorted(list(overlap)),
             "common_attribute": getattr(analysis_group, "common_attribute", None),
             "source": getattr(analysis_group, "group_id", "unknown_source"),
-            # # FORENSIC DEBUG: Enhanced tracking
-            # 'forensic_tracking': {
-            #     'total_asns_from_analysis': len(analysis_group_asns),
-            #     'mega_asns_from_analysis': sorted(list(mega_asns_from_analysis)),
-            #     'blocked_asns_from_analysis': sorted(list(blocked_asns_from_analysis)),
-            #     'key_targets_from_analysis': key_targets_from_analysis,
-            #     'potential_blocked_reintroduction': len(blocked_asns_from_analysis) > 0
-            # }
         }
 
         org_group["merge_provenance"].append(provenance_entry)
-
-        # # Log critical reintroductions
-        # if blocked_asns_from_analysis:
-        #     org_id = org_group.get('group_id', ['unknown'])[0] if isinstance(org_group.get('group_id', []), list) else org_group.get('group_id', 'unknown')
-        #     logger.warning(f"FORENSIC PROVENANCE: {analysis_group.group_type} analysis potentially reintroducing {len(blocked_asns_from_analysis)} blocked ASNs to org {org_id}")
-        #     logger.warning(f"FORENSIC PROVENANCE: Blocked ASNs: {sorted(list(blocked_asns_from_analysis))}")
-        #     logger.warning(f"FORENSIC PROVENANCE: Analysis attribute: {getattr(analysis_group, 'common_attribute', 'unknown')}")
 
     def _track_multisource_merge_provenance(
         self, org_group: Dict, analysis_groups: List, overlap: Set[int]
@@ -800,19 +784,11 @@ class NetworkGroupConsolidator:
         # Collect all source types and attributes
         source_types = []
         source_attributes = []
-        all_analysis_asns = set()
         for group in analysis_groups:
             source_types.append(getattr(group, "group_type", "unknown"))
             common_attr = getattr(group, "common_attribute", None)
             if common_attr:
                 source_attributes.append(common_attr)
-            group_asns = set(self._safe_flatten_asns(getattr(group, "asns", [])))
-            all_analysis_asns.update(group_asns)
-
-        # # FORENSIC DEBUG: Enhanced multisource provenance tracking
-        # mega_asns_from_multisource = all_analysis_asns & MEGA_GROUP_ASNS
-        # blocked_asns_from_multisource = all_analysis_asns & self.blocklist
-        # key_targets_from_multisource = {asn: KEY_TARGET_ASNS[asn] for asn in all_analysis_asns if asn in KEY_TARGET_ASNS}
 
         org_group["merge_provenance"].append(
             {
@@ -822,25 +798,8 @@ class NetworkGroupConsolidator:
                 "overlapping_asns": sorted(list(overlap)),
                 "common_attributes": source_attributes,
                 "multisource_agreement": True,  # Flag for high-quality merges
-                # # FORENSIC DEBUG: Enhanced multisource tracking
-                # 'forensic_tracking': {
-                #     'total_asns_from_multisource': len(all_analysis_asns),
-                #     'mega_asns_from_multisource': sorted(list(mega_asns_from_multisource)),
-                #     'blocked_asns_from_multisource': sorted(list(blocked_asns_from_multisource)),
-                #     'key_targets_from_multisource': key_targets_from_multisource,
-                #     'potential_blocked_reintroduction': len(blocked_asns_from_multisource) > 0,
-                #     'high_confidence_merge': True  # Multiple sources agreeing
-                # }
             }
         )
-
-        # # Log critical multisource reintroductions
-        # if blocked_asns_from_multisource:
-        #     org_id = org_group.get('group_id', ['unknown'])[0] if isinstance(org_group.get('group_id', []), list) else org_group.get('group_id', 'unknown')
-        #     logger.warning(f"FORENSIC PROVENANCE: MULTISOURCE {len(analysis_groups)} sources agreeing to reintroduce {len(blocked_asns_from_multisource)} blocked ASNs to org {org_id}")
-        #     logger.warning(f"FORENSIC PROVENANCE: Agreeing sources: {source_types}")
-        #     logger.warning(f"FORENSIC PROVENANCE: Blocked ASNs: {sorted(list(blocked_asns_from_multisource))}")
-        #     logger.warning(f"FORENSIC PROVENANCE: Common attributes: {source_attributes}")
 
     def _create_multisource_analysis_group(
         self, analysis_groups: List, asns: List[int]
@@ -865,8 +824,6 @@ class NetworkGroupConsolidator:
             group_name = f"Multi-Source Group ({', '.join(set(source_types))})"
 
         return {
-            # 'group_id': [f"multisource_{len(analysis_groups)}_{representative_group.group_id}"],
-            # 'group_name': [group_name],
             "group_id": f"multisource_{len(analysis_groups)}_{representative_group.group_id}",
             "group_name": group_name,
             "primary_name": group_name,
@@ -896,17 +853,6 @@ class NetworkGroupConsolidator:
         self, primary_org: Dict, secondary_org: Dict, secondary_org_id: str
     ) -> None:
         """Merge two organizations together during transitive closure."""
-        # # FORENSIC DEBUG: Track ASNs before organization merge
-        # pre_primary_asns = set(self._safe_flatten_asns(primary_org.get('asns', [])))
-        # pre_secondary_asns = set(self._safe_flatten_asns(secondary_org.get('asns', [])))
-        #
-        # # Check for mega ASNs in merge
-        # mega_in_primary = pre_primary_asns & MEGA_GROUP_ASNS
-        # mega_in_secondary = pre_secondary_asns & MEGA_GROUP_ASNS
-        #
-        # if mega_in_primary or mega_in_secondary:
-        #     primary_id = primary_org.get('group_id', ['unknown'])[0] if isinstance(primary_org.get('group_id', []), list) else primary_org.get('group_id', 'unknown')
-        #     logger.warning(f"FORENSIC: Merging organizations - Primary {primary_id} has {len(mega_in_primary)} mega ASNs, Secondary {secondary_org_id} has {len(mega_in_secondary)} mega ASNs")
 
         # Combine group IDs
         primary_ids = primary_org.get("group_id", [])
@@ -959,23 +905,6 @@ class NetworkGroupConsolidator:
             }
         )
 
-        # # FORENSIC DEBUG: Track organization merge changes
-        # if mega_in_primary or mega_in_secondary:
-        #     post_merge_asns = set(self._safe_flatten_asns(primary_org.get('asns', [])))
-        #     self.forensic_logger.log_analysis_step(
-        #         f"org_merge_{secondary_org_id}_into_{primary_id}",
-        #         "organization_merge",
-        #         pre_primary_asns,
-        #         post_merge_asns,
-        #         {
-        #             "merged_org_id": secondary_org_id,
-        #             "mega_asns_from_primary": sorted(list(mega_in_primary)),
-        #             "mega_asns_from_secondary": sorted(list(mega_in_secondary)),
-        #             "secondary_asn_count": len(pre_secondary_asns),
-        #             "final_asn_count": len(post_merge_asns)
-        #         }
-        #     )
-
     def _merge_into_organization(
         self, org_group: Dict, analysis_group: NetworkGroup
     ) -> None:
@@ -985,29 +914,28 @@ class NetworkGroupConsolidator:
             org_group: Organization group to merge into
             analysis_group: Analysis group to merge
         """
-        # # FORENSIC DEBUG: Track ASNs before merging analysis group
-        # pre_merge_asns = set(self._safe_flatten_asns(org_group.get('asns', [])))
-        # analysis_group_asns = set(self._safe_flatten_asns(analysis_group.asns))
-        #
-        # # Check for mega ASNs being added
-        # mega_in_analysis = analysis_group_asns & MEGA_GROUP_ASNS
-        # mega_being_added = mega_in_analysis - pre_merge_asns
-        #
-        # if mega_being_added:
-        #     org_id = org_group.get('group_id', ['unknown'])[0] if isinstance(org_group.get('group_id', []), list) else org_group.get('group_id', 'unknown')
-        #     logger.warning(f"FORENSIC: Analysis group {analysis_group.group_type}:{getattr(analysis_group, 'common_attribute', 'unknown')} adding {len(mega_being_added)} mega ASNs to org {org_id}: {sorted(list(mega_being_added))}")
 
         # Add new ASNs
-        # new_asns = [asn for asn in analysis_group.asns if asn not in org_group['asns']]
         # org_group['asns'].extend(new_asns)
-        org_group["asns"] = self._safe_flatten_asns(org_group.get("asns", []))
-        existing = set(org_group["asns"])
+        indexed = self._asn_index.get(id(org_group))
+        if (
+            indexed is not None
+            and indexed[0] is org_group
+            and indexed[1] is org_group.get("asns")
+        ):
+            _, asns, existing = indexed
+        else:
+            asns = self._safe_flatten_asns(org_group.get("asns", []))
+            org_group["asns"] = asns
+            existing = set(asns)
+            self._asn_index[id(org_group)] = (org_group, asns, existing)
         new_asns = [
             asn
             for asn in self._safe_flatten_asns(analysis_group.asns)
             if asn not in existing
         ]
-        org_group["asns"].extend(new_asns)
+        asns.extend(new_asns)
+        existing.update(new_asns)
 
         # Add ASN details for new ASNs
         for asn in new_asns:
@@ -1036,23 +964,6 @@ class NetworkGroupConsolidator:
                 "asns": analysis_group.asns,
             }
         )
-
-        # # FORENSIC DEBUG: Track analysis group merge if mega ASNs involved
-        # if mega_being_added:
-        #     post_merge_asns = set(self._safe_flatten_asns(org_group.get('asns', [])))
-        #     self.forensic_logger.log_analysis_step(
-        #         f"analysis_merge_{analysis_group.group_type}_{getattr(analysis_group, 'common_attribute', 'unknown')[:50]}",
-        #         f"analysis_group_{analysis_group.group_type}",
-        #         pre_merge_asns,
-        #         post_merge_asns,
-        #         {
-        #             "analysis_group_id": analysis_group.group_id,
-        #             "analysis_group_type": analysis_group.group_type,
-        #             "common_attribute": str(getattr(analysis_group, 'common_attribute', 'unknown')),
-        #             "mega_asns_added": sorted(list(mega_being_added)),
-        #             "new_asns_count": len(new_asns)
-        #         }
-        #     )
 
     def _create_analysis_group(
         self, analysis_group: NetworkGroup, asns: List[int]
@@ -1166,13 +1077,18 @@ class NetworkGroupConsolidator:
 
         return formatted_groups
 
-    def create_summary_dataframe(self) -> pd.DataFrame:
+    def create_summary_dataframe(
+        self, groups: Optional[List[Dict]] = None
+    ) -> pd.DataFrame:
         """Create summary DataFrame of consolidated groups.
+
+        Args:
+            groups: Output of ``consolidate_groups()``; computed when omitted
 
         Returns:
             DataFrame with group summaries
         """
-        consolidated = self.consolidate_groups()
+        consolidated = self.consolidate_groups() if groups is None else groups
 
         summary_records = []
         for group in consolidated:
@@ -1195,13 +1111,18 @@ class NetworkGroupConsolidator:
 
         return pd.DataFrame(summary_records)
 
-    def create_detailed_dataframe(self) -> pd.DataFrame:
+    def create_detailed_dataframe(
+        self, groups: Optional[List[Dict]] = None
+    ) -> pd.DataFrame:
         """Create detailed DataFrame with one row per ASN.
+
+        Args:
+            groups: Output of ``consolidate_groups()``; computed when omitted
 
         Returns:
             DataFrame with detailed ASN information
         """
-        consolidated = self.consolidate_groups()
+        consolidated = self.consolidate_groups() if groups is None else groups
 
         detailed_records = []
         for group in consolidated:
@@ -1219,7 +1140,6 @@ class NetworkGroupConsolidator:
                 if isinstance(group_id_value, list):
                     # If group_id is a list, join with comma
                     group_id_value = ",".join(str(x) for x in group_id_value)
-                    # logger.warning(f"Found list group_id value, converted to: {group_id_value}")
 
                 asn_count_value = group["asn_count"]
                 if isinstance(asn_count_value, list):
@@ -1231,7 +1151,6 @@ class NetworkGroupConsolidator:
 
                 group_name_value = group["group_name"]
                 if isinstance(group_name_value, list):
-                    # 既然有 primary_name 了，group_name 字段可以 join 所有的名字供参考
                     group_name_value = " | ".join(str(x) for x in group_name_value)
 
                 detailed_records.append(
@@ -1290,8 +1209,6 @@ class NetworkGroupConsolidator:
         Returns:
             List of consolidated groups with merged metadata
         """
-        from collections import defaultdict
-        import traceback
 
         def _extract_asns(asns_data):
             """Recursively extract all ASNs from any data structure."""
@@ -1323,6 +1240,11 @@ class NetworkGroupConsolidator:
             try:
                 # Extract all ASNs using recursive function
                 asns_data = group.get("asns", [])
+                if type(asns_data) is list and all(
+                    type(a) is int and a >= 0 for a in asns_data
+                ):
+                    asn_set_groups[frozenset(asns_data)].append(group)
+                    continue
 
                 flat_asns = _extract_asns(asns_data)
 
@@ -1601,8 +1523,6 @@ class NetworkGroupConsolidator:
         Returns:
             List with PeeringDB-related groups merged
         """
-        from collections import defaultdict
-
         # Map each group to all PeeringDB orgs it contains ASNs for
         group_to_peeringdb_orgs = {}
         peeringdb_org_to_groups = defaultdict(list)
@@ -1625,9 +1545,6 @@ class NetworkGroupConsolidator:
             for peeringdb_org in peeringdb_orgs:
                 peeringdb_org_to_groups[peeringdb_org].append(i)
 
-        # Merge clusters: connected components of the groups that share a
-        # PeeringDB org (union-find over group indices, so a PeeringDB org that
-        # touches two clusters joins them and no group ends up in two clusters)
         shared = [idx for idx in peeringdb_org_to_groups.values() if len(idx) > 1]
         uf = _UnionFind()
         for group_indices in shared:

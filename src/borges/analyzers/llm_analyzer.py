@@ -213,8 +213,6 @@ class ASRelationshipAnalyzer:
             asn_num for asn_num in all_asns if asn_num not in self.asn_blocklist
         ]
 
-        # Keep the provenance: the regex reads every AS<n> in the text,
-        # upstreams and peers included, whatever the LLM answered
         from_llm = set(validated_llm_asns)
         llm_asns = sorted(a for a in all_asns if a in from_llm)
         regex_only_asns = sorted(a for a in all_asns if a not in from_llm)
@@ -414,29 +412,20 @@ class ASRelationshipAnalyzer:
         return self.api_usage
 
 
-# The favicon_analysis prompt asks the model to end with "VERDICT: SAME" or
-# "VERDICT: DIFFERENT"; the last such line decides
 _FAVICON_VERDICT = re.compile(
     r"VERDICT\s*:\s*[*_`\s]*(SAME|DIFFERENT)\b", re.IGNORECASE
 )
-# Without a verdict line (older cached answers, models that ignore the
-# instruction) an answer that rejects the group in words is a rejection, even
-# when it also says "same organization" ("NOT THE SAME ORGANIZATION")
 _FAVICON_REJECTION = re.compile(
     r"\b(reject(ed)?|not the same|not from the same|do(es)? not belong|not related"
     r"|unrelated|different (organizations|companies|brands)|cannot be grouped"
     r"|should not be grouped)\b",
     re.IGNORECASE,
 )
-# "Not one of the rejected icons", "no conflicting or unrelated sites", "not
-# multiple domains from different organizations": rejection wording negated in
-# the same clause is not a rejection
 _FAVICON_NEGATED_REJECTION = re.compile(
     r"(?:\b(?:not|no|none|never)\b|n't\b)[^.,;:!?\n\u2014]{0,40}?"
     r"(?:reject\w*|unrelated|different (?:organizations|companies|brands))",
     re.IGNORECASE,
 )
-# ... and otherwise one of these phrases accepts it, as before
 _FAVICON_ACCEPTANCE = (
     "same organization",
     "same company",
