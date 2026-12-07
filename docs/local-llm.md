@@ -68,12 +68,35 @@ api:
 | `seed`, `temperature` | Keep `temperature: 0` and set a seed for repeatable answers. |
 | `extra_body` | Server-specific options sent as is, e.g. turning off Qwen3 or GLM thinking. Borges also drops any `<think>` block before parsing. |
 | `cache_dir` | Stores every answer on disk, keyed by model name, settings and prompt. A rerun sends no requests, and the answers can be audited. Serve different quantizations under different model names. |
-| `max_tokens` | Caps the answer length (a runaway answer otherwise holds a GPU slot). Not enforced on Ollama: rely on `timeout` there. |
+| `max_tokens` | Caps the answer length (a runaway answer otherwise holds a GPU slot). |
+| `max_tokens_field` | The request field that carries `max_tokens`: `max_completion_tokens` (default, what the OpenAI API, vLLM and SGLang read) or `max_tokens`. Set `max_tokens` for Ollama, which ignores `max_completion_tokens`. |
 
 The old key `api.openai` still works as an alias of `api.llm`.
 
 Run the pipeline as usual. Failed or unparseable answers are counted in the log
 ("N of M LLM answers failed"); they produce no siblings for that ASN.
+
+### Ollama
+
+Ollama's OpenAI-compatible endpoint reads only `max_tokens` (it becomes Ollama's
+`num_predict`), while `langchain-openai` always sends the limit as
+`max_completion_tokens`. Without `max_tokens_field: max_tokens` the limit is silently
+ignored and a vision answer can run to tens of thousands of characters:
+
+```yaml
+api:
+  llm:
+    base_url: http://localhost:11434/v1
+    max_concurrency: 4           # match OLLAMA_NUM_PARALLEL on the server
+    max_tokens: 256
+    max_tokens_field: max_tokens
+```
+
+Both LLM stages send `max_concurrency` requests at a time, `favicon_analysis`
+included. Ollama runs at most `OLLAMA_NUM_PARALLEL` of them and queues the rest, so
+set the two to the same value. Each parallel slot needs its own context memory on the
+GPU. The shipped `ollama` profile sets `max_tokens_field` but no limit, since a limit
+can change `favicon_analysis` results.
 
 ## Cloudflare Workers AI (no GPU)
 

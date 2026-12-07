@@ -141,9 +141,14 @@ anticipate this, which is the case for the merge guard (see
 - The published mapping is the reference, not the truth.
 - Text and favicon effects are separated, but website change and the vision model are
   not: both are inside the `favicon_match` row.
-- `max_tokens` is not enforced on this setup. The client sends `max_completion_tokens`,
-  and with a limit of 256, vision answers reached 30,592 characters. Rely on `timeout`
-  with Ollama.
+- `max_tokens` was not enforced on this setup. The client sent `max_completion_tokens`,
+  which Ollama ignores, and with a limit of 256, vision answers reached 30,592
+  characters. Later versions send the limit as `max_tokens` when
+  `max_tokens_field: max_tokens` is set (see [local-llm.md](local-llm.md#ollama)); the
+  results on this page were produced without a limit.
+- `favicon_analysis` sent its per-group vision requests one at a time in this run, so
+  `max_concurrency: 4` did not apply to most of its 6 h 8 min. Later versions send them
+  concurrently.
 - The run used commit `0d7422c` plus the pandas 3 fix for `has_asn_reference`.
 
 ## Reproducing

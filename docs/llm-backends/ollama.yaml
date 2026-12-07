@@ -8,6 +8,8 @@ vision_model: qwen3-vl:8b-instruct
 structured_output: true      # Ollama supports json_schema response formats
 seed: 0
 max_concurrency: 4           # match OLLAMA_NUM_PARALLEL on the server
+max_tokens_field: max_tokens # Ollama ignores max_completion_tokens
+# max_tokens: 256            # cap answers; changes favicon results (see local-llm.md)
 timeout: 300
 extra_body:
   reasoning_effort: none     # thinking on takes 15-30 s per request

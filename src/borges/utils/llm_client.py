@@ -173,6 +173,7 @@ class LLMClient:
         self.max_retries = max_retries or llm_config.max_retries
         self.seed = llm_config.seed
         self.max_tokens = llm_config.max_tokens
+        self.max_tokens_field = llm_config.max_tokens_field
         self.extra_body = llm_config.extra_body
         self.max_concurrency = max(1, llm_config.max_concurrency)
         self.structured_output = llm_config.structured_output
@@ -270,10 +271,16 @@ class LLMClient:
         optional: Dict[str, Any] = {}
         if self.seed is not None:
             optional["seed"] = self.seed
+        extra_body = dict(self.extra_body)
         if self.max_tokens is not None:
-            optional["max_tokens"] = self.max_tokens
-        if self.extra_body:
-            optional["extra_body"] = self.extra_body
+            if self.max_tokens_field == "max_tokens":
+                # langchain-openai would send max_completion_tokens; the OpenAI
+                # SDK adds extra_body to the request as is
+                extra_body["max_tokens"] = self.max_tokens
+            else:
+                optional["max_tokens"] = self.max_tokens
+        if extra_body:
+            optional["extra_body"] = extra_body
 
         return ChatOpenAI(
             model=self.model,
@@ -304,6 +311,9 @@ class LLMClient:
             ],
             "kwargs": kwargs,
         }
+        # Only in the key when not the default, so existing caches stay valid
+        if self.max_tokens_field != "max_completion_tokens":
+            payload["max_tokens_field"] = self.max_tokens_field
         key = hashlib.sha256(
             json.dumps(payload, sort_keys=True, default=str).encode()
         ).hexdigest()
@@ -438,12 +448,35 @@ class LLMClient:
             max_concurrency=workers,
         )
 
+        total = len(message_batches)
+        # Log about every 5% of the batch, so long runs show a sign of life
+        report_every = max(1, total // 20)
+        started = time.time()
+        done = 0
+
+        def report_progress() -> None:
+            nonlocal done
+            with self._lock:
+                done += 1
+                current = done
+            if current % report_every and current != total:
+                return
+            elapsed = time.time() - started
+            remaining = elapsed / current * (total - current)
+            logger.info(
+                f"Batch progress: {current}/{total} requests "
+                f"({100 * current / total:.0f}%), {elapsed:.0f} s elapsed, "
+                f"about {remaining:.0f} s left"
+            )
+
         def call(messages: List[Any]) -> Any:
             try:
                 return self.invoke(messages, **kwargs)
             except Exception as e:
                 logger.error("Batch item failed", error=str(e))
                 return e if return_exceptions else None
+            finally:
+                report_progress()
 
         if workers == 1:
             responses = [call(messages) for messages in message_batches]

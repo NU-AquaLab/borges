@@ -3,6 +3,7 @@
 import json
 import glob
 import pickle
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -816,6 +817,11 @@ class FaviconAnalysisStage(PipelineStage):
                 llm_organizational_matches = 0
 
                 try:
+                    # Collect the requests first, in the same order and with the
+                    # same filtering as before, then send them together,
+                    # api.llm.max_concurrency at a time. With max_concurrency 1
+                    # the requests go out one by one in this order.
+                    pending = []
                     for favicon_hash, asn_list in favicon_to_asn_mapping.items():
                         if len(asn_list) >= 2:  # Multiple ASNs with same favicon
                             total_favicon_groups_processed += 1
@@ -891,47 +897,66 @@ class FaviconAnalysisStage(PipelineStage):
                                 )
                                 continue
 
-                            favicon_analysis = analyzer.analyze_favicon(
-                                favicon_bytes[favicon_hash],
-                                validated_urls,  # Limit to avoid token limits
+                            pending.append(
+                                (favicon_hash, asn_list, domains, validated_urls)
                             )
 
-                            # Parse LLM response
-                            if favicon_analysis and favicon_analysis.llm_response:
-                                response_lower = favicon_analysis.llm_response.lower()
-                                same_org_indicators = [
-                                    "same organization",
-                                    "same company",
-                                    "same brand",
-                                    "belong to",
-                                    "claro",
-                                    "telmex",
-                                    "related",
-                                    "subsidiary",
-                                ]
+                    logger.info(
+                        f"Asking the vision model about {len(pending)} favicons "
+                        "shared by 2+ ASNs"
+                    )
+                    step_started = time.time()
+                    favicon_analyses = analyzer.analyze_favicon_batch(
+                        [
+                            (favicon_bytes[favicon_hash], validated_urls)
+                            for favicon_hash, _, _, validated_urls in pending
+                        ]
+                    )
+                    logger.info(
+                        f"Vision answers for {len(pending)} favicons took "
+                        f"{time.time() - step_started:.0f} s"
+                    )
 
-                                if any(
-                                    indicator in response_lower
-                                    for indicator in same_org_indicators
-                                ):
-                                    llm_organizational_matches += 1
-                                    asns = [item["asn"] for item in asn_list]
+                    # Apply the keyword check to the answers in the original order
+                    for (favicon_hash, asn_list, domains, _), favicon_analysis in zip(
+                        pending, favicon_analyses
+                    ):
+                        # Parse LLM response
+                        if favicon_analysis and favicon_analysis.llm_response:
+                            response_lower = favicon_analysis.llm_response.lower()
+                            same_org_indicators = [
+                                "same organization",
+                                "same company",
+                                "same brand",
+                                "belong to",
+                                "claro",
+                                "telmex",
+                                "related",
+                                "subsidiary",
+                            ]
 
-                                    # Create NetworkGroup with complete traceability
-                                    favicon_hash_to_asns[favicon_hash] = asns
-                                    favicon_hash_to_urls[favicon_hash] = domains
+                            if any(
+                                indicator in response_lower
+                                for indicator in same_org_indicators
+                            ):
+                                llm_organizational_matches += 1
+                                asns = [item["asn"] for item in asn_list]
 
-                                    # logger.warning(f"FORENSIC: ✅ LLM confirmed organizational match for favicon {favicon_hash[:8]}")
-                                    # logger.warning(f"FORENSIC: → ASNs: {asns}")
-                                    # logger.warning(f"FORENSIC: → Domains: {domains}")
-                                    # logger.warning(f"FORENSIC: → Mappings: {[(item['asn'], item['original_url'], item['final_url']) for item in asn_list]}")
+                                # Create NetworkGroup with complete traceability
+                                favicon_hash_to_asns[favicon_hash] = asns
+                                favicon_hash_to_urls[favicon_hash] = domains
 
-                                else:
-                                    # logger.debug(f"FORENSIC: ❌ LLM determined domains are NOT from same organization for favicon {favicon_hash[:8]}")
-                                    pass
+                                # logger.warning(f"FORENSIC: ✅ LLM confirmed organizational match for favicon {favicon_hash[:8]}")
+                                # logger.warning(f"FORENSIC: → ASNs: {asns}")
+                                # logger.warning(f"FORENSIC: → Domains: {domains}")
+                                # logger.warning(f"FORENSIC: → Mappings: {[(item['asn'], item['original_url'], item['final_url']) for item in asn_list]}")
+
                             else:
-                                # logger.warning(f"FORENSIC: No LLM response for favicon analysis of hash {favicon_hash[:8]}")
+                                # logger.debug(f"FORENSIC: ❌ LLM determined domains are NOT from same organization for favicon {favicon_hash[:8]}")
                                 pass
+                        else:
+                            # logger.warning(f"FORENSIC: No LLM response for favicon analysis of hash {favicon_hash[:8]}")
+                            pass
 
                     # # FORENSIC: Log final statistics
                     # logger.warning(f"FORENSIC: LLM favicon analysis complete:")
@@ -944,6 +969,7 @@ class FaviconAnalysisStage(PipelineStage):
                     raise
                 except Exception as e:
                     # logger.error(f"FORENSIC: Critical error in ASN-favicon mapping: {e}")
+                    logger.error(f"Favicon LLM analysis stopped early: {e}")
                     import traceback
 
                     # logger.error(f"FORENSIC: Traceback: {traceback.format_exc()}")
@@ -1010,6 +1036,12 @@ class FaviconAnalysisStage(PipelineStage):
             context["favicon_analyses"] = analyses
 
             logger.info(f"Completed {len(analyses)} favicon analyses")
+            usage = analyzer.llm_client.get_usage_stats()
+            logger.info(
+                f"{self.name} LLM usage: {usage['request_count']} requests, "
+                f"{usage['cache_hits']} cache hits, "
+                f"{usage['total_seconds']:.0f} s of request time"
+            )
 
             return self._create_result(
                 status="success", records_processed=len(analyses), start_time=start_time

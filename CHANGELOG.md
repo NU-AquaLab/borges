@@ -14,6 +14,10 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
 - `api.llm.input_price_per_mtok` and `output_price_per_mtok` set the price used for
   the `as_detection` cost estimate. Without them only `gpt-4o-mini` has an estimate;
   other models report 0 instead of `gpt-4o-mini`'s price.
+- `api.llm.max_tokens_field` selects the request field that carries `max_tokens`. The
+  default, `max_completion_tokens`, keeps every request unchanged. Set `max_tokens` for
+  Ollama, whose OpenAI-compatible endpoint ignores `max_completion_tokens`, so
+  `max_tokens` had no effect there. `docs/llm-backends/ollama.yaml` sets it.
 
 ### Changed
 
@@ -27,6 +31,10 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   model) or the model rejects a setting such as `temperature`, the pipeline stops at
   once with a message that names the model and how to change it, instead of recording
   an empty answer for every AS. Like a used-up quota, the stage is not checkpointed.
+- `favicon_analysis` sends its per-group vision requests `api.llm.max_concurrency` at a
+  time instead of one by one, and logs its progress and, at the end, its LLM request
+  count and request time. The requests, their order with `max_concurrency: 1`, and the
+  resulting groups are unchanged.
 - Faster `redirect_scraping` and `favicon_download`. Both scrapers slept 0.1 s per
   collected result, which never throttled the workers but put a floor of 0.1 s per
   website on each stage (about 43 and 32 minutes on a full run); the sleep is gone.
@@ -76,6 +84,11 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   the final URL feeds the redirect and favicon groupings; which earlier visits happened
   to share a jar used to depend on thread timing, so those results were not
   reproducible anyway.
+- On Ollama with `max_tokens` and `max_tokens_field: max_tokens` set, answers are now cut
+  at the limit. A truncated `favicon_analysis` answer can lose the words its keyword
+  check looks for (or a rambling one stops before reaching them), so some favicon
+  groups can appear or disappear. Runs with the default settings, and every run against
+  the OpenAI API, are unchanged.
 
 ## [1.3.0] - 2026-11-18
 

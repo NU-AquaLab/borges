@@ -7,7 +7,7 @@ with support for variable interpolation and validation.
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 import yaml
 from dotenv import load_dotenv
@@ -104,6 +104,11 @@ class LLMConfig(BaseModel):
     structured_output: bool = False
     seed: Optional[int] = None
     max_tokens: Optional[int] = None
+    # Request field that carries max_tokens. langchain-openai renames max_tokens
+    # to max_completion_tokens, which Ollama ignores: set "max_tokens" for Ollama
+    max_tokens_field: Literal["max_completion_tokens", "max_tokens"] = (
+        "max_completion_tokens"
+    )
     # Passed verbatim in the request body, for server-specific options, e.g.
     # {"chat_template_kwargs": {"enable_thinking": false}} for Qwen3 on vLLM
     extra_body: Dict[str, Any] = Field(default_factory=dict)
