@@ -371,3 +371,359 @@ def test_llm_and_regex_groups_do_not_corroborate_each_other():
     assert not together(partition, [1, 21])
     blocked = {r["group_id"] for r in review if r["decision"] == "blocked_bridge"}
     assert blocked == {"llm_relationship_7", "regex_relationship_7"}
+
+
+# ---- Pinned output -------------------------------------------------------
+# The consolidated output of a small network that exercises every path of the
+# consolidator (base organizations, multi-source agreement, transitive merges,
+# new analysis organizations, the ASN blocklist, deduplication, the PeeringDB
+# pass and every merge guard rule). Performance work must keep it unchanged.
+
+PINNED_GROUPS = [
+    *GROUPS,
+    group("site_claro", "website", [1, 2], "claro.com"),
+    group("llm_13", "llm_detected", [13, 21, 99], "notes of AS13"),
+    group("regex_13", "regex_detected", [13, 21, 99], "notes of AS13"),
+    group("fav_new", "favicon_match", [500, 501], "new-logo"),
+    group("fav_new_twin", "redirect_target", [500, 501], "https://new.example"),
+    group("llm_big", "llm_detected", [100, 200, 300], "notes of AS300"),
+    group("only_blocked", "website", [14], "deltanet.io"),
+    group("fav_mixed", "favicon_match", [1, 2, 11, 12], "mixed-logo"),
+]
+
+
+def _pinned_network():
+    net = make_network(list(PINNED_GROUPS))
+    for org_id, asns in {
+        "ORG-BIG-A": range(100, 110),
+        "ORG-BIG-B": range(200, 210),
+        "ORG-SMALL": [300],
+        "ORG-TIE": [301],
+    }.items():
+        for asn in asns:
+            net.add_as(AutonomousSystem(asn=asn, org_id=org_id, name=f"Net {asn}"))
+        net.organizations[org_id] = Organization(
+            org_id=org_id, name=f"ASN-{org_id}", asns=sorted(asns)
+        )
+    # Same ASNs as ORG-GOLF: removed by deduplication
+    net.organizations["ORG-GOLF-DUP"] = Organization(
+        org_id="ORG-GOLF-DUP", name="Golf Duplicate", asns=[41]
+    )
+    for pdb_org, asns in {"P-FOX": [32, 42], "P-TIE": [109, 301]}.items():
+        for asn in asns:
+            net.as_to_peeringdb_org[asn] = pdb_org
+            net.peeringdb_org_to_as[pdb_org].add(asn)
+    return net
+
+
+def _pinned_consolidator(enabled):
+    return NetworkGroupConsolidator(
+        _pinned_network(),
+        blocklist={14},
+        merge_guard=MergeGuardConfig(enabled=enabled, peeringdb_tie_guard=True),
+    )
+
+
+def _sorted_name(name):
+    """``Multi-Source Group (a, b)`` lists a set of str: its order is salted."""
+    if name.startswith("Multi-Source Group (") and name.endswith(")"):
+        types = sorted(name[len("Multi-Source Group (") : -1].split(", "))
+        return f"Multi-Source Group ({', '.join(types)})"
+    return name
+
+
+def _canonical(groups, review):
+    """Output without the orders that depend on str hashing (PYTHONHASHSEED).
+
+    Which organization id survives a transitive merge also depends on it, so
+    the review keeps the sizes of the organizations a bridge would join.
+    """
+    return (
+        sorted(
+            (
+                g["asns"],
+                sorted(g["group_id"]),
+                sorted(_sorted_name(n) for n in g["group_name"]),
+                _sorted_name(g["primary_name"]),
+                sorted(g["sources"]),
+                g["asn_count"],
+                g["has_websites"],
+            )
+            for g in groups
+        ),
+        sorted(
+            (
+                str(r["group_id"]),
+                r["decision"],
+                r["reason"],
+                sorted(r.get("organization_sizes", [])),
+                r.get("kept", {}),
+                r.get("dropped", []),
+            )
+            for r in review
+        ),
+    )
+
+
+# Recorded from the consolidator as of the consolidator fixes (F1-F6). It pins
+# current behavior, quirks included: with the guard off the large group counts
+# 17 websites for 14 ASNs because merges append duplicate asn_details.
+PINNED = {
+    False: (
+        [
+            (
+                [1, 2, 11, 12, 13, 14, 21, 22, 31, 32, 41, 42, 43, 99],
+                [
+                    "org_ORG-ALPHA",
+                    "org_ORG-BRAVO",
+                    "org_ORG-CHARLIE",
+                    "org_ORG-CLARO-CL",
+                    "org_ORG-CLARO-PR",
+                    "org_ORG-ECHO",
+                    "org_ORG-FOXTROT",
+                    "org_ORG-GOLF",
+                    "org_ORG-GOLF-DUP",
+                    "org_ORG-HOTEL",
+                    "org_ORG-INDIA",
+                ],
+                [
+                    "Golf Duplicate",
+                    "ORG-ALPHA",
+                    "ORG-BRAVO",
+                    "ORG-CHARLIE",
+                    "ORG-CLARO-CL",
+                    "ORG-CLARO-PR",
+                    "ORG-ECHO",
+                    "ORG-FOXTROT",
+                    "ORG-GOLF",
+                    "ORG-HOTEL",
+                    "ORG-INDIA",
+                ],
+                "ORG-ECHO",
+                [
+                    "favicon_analysis",
+                    "llm_detected",
+                    "notes_regex",
+                    "redirect_analysis",
+                    "website",
+                    "whois_peeringdb",
+                ],
+                14,
+                17,
+            ),
+            (
+                [
+                    100,
+                    101,
+                    102,
+                    103,
+                    104,
+                    105,
+                    106,
+                    107,
+                    108,
+                    109,
+                    200,
+                    201,
+                    202,
+                    203,
+                    204,
+                    205,
+                    206,
+                    207,
+                    208,
+                    209,
+                    300,
+                    301,
+                ],
+                ["org_ORG-BIG-A", "org_ORG-BIG-B", "org_ORG-SMALL", "org_ORG-TIE"],
+                ["Net 100", "Net 200", "Net 300", "Net 301"],
+                "Net 100",
+                ["llm_detected", "whois_peeringdb"],
+                22,
+                0,
+            ),
+            (
+                [500, 501],
+                ["multisource_2_fav_new"],
+                ["Multi-Source Group (favicon_match, redirect_target)"],
+                "Multi-Source Group (favicon_match, redirect_target)",
+                ["favicon_match", "redirect_target"],
+                2,
+                0,
+            ),
+        ],
+        [],
+    ),
+    True: (
+        [
+            (
+                [1, 2],
+                ["org_ORG-CLARO-CL", "org_ORG-CLARO-PR"],
+                ["ORG-CLARO-CL", "ORG-CLARO-PR"],
+                "ORG-CLARO-CL",
+                ["favicon_analysis", "website", "whois_peeringdb"],
+                2,
+                3,
+            ),
+            (
+                [11],
+                ["org_ORG-ALPHA"],
+                ["ORG-ALPHA"],
+                "ORG-ALPHA",
+                ["whois_peeringdb"],
+                1,
+                1,
+            ),
+            (
+                [12],
+                ["org_ORG-BRAVO"],
+                ["ORG-BRAVO"],
+                "ORG-BRAVO",
+                ["whois_peeringdb"],
+                1,
+                1,
+            ),
+            (
+                [13, 21, 22, 99],
+                ["org_ORG-CHARLIE", "org_ORG-ECHO"],
+                ["ORG-CHARLIE", "ORG-ECHO"],
+                "ORG-ECHO",
+                ["llm_detected", "notes_regex", "whois_peeringdb"],
+                4,
+                4,
+            ),
+            (
+                [31, 32, 42],
+                ["org_ORG-FOXTROT", "org_ORG-HOTEL"],
+                ["ORG-FOXTROT", "ORG-HOTEL"],
+                "ORG-HOTEL",
+                ["whois_peeringdb"],
+                3,
+                0,
+            ),
+            (
+                [41],
+                ["org_ORG-GOLF", "org_ORG-GOLF-DUP"],
+                ["Golf Duplicate", "ORG-GOLF"],
+                "ORG-GOLF",
+                ["whois_peeringdb"],
+                1,
+                0,
+            ),
+            (
+                [43],
+                ["org_ORG-INDIA"],
+                ["ORG-INDIA"],
+                "ORG-INDIA",
+                ["whois_peeringdb"],
+                1,
+                0,
+            ),
+            (
+                [100, 101, 102, 103, 104, 105, 106, 107, 108, 109],
+                ["org_ORG-BIG-A"],
+                ["Net 100"],
+                "Net 100",
+                ["whois_peeringdb"],
+                10,
+                0,
+            ),
+            (
+                [200, 201, 202, 203, 204, 205, 206, 207, 208, 209],
+                ["org_ORG-BIG-B"],
+                ["Net 200"],
+                "Net 200",
+                ["whois_peeringdb"],
+                10,
+                0,
+            ),
+            (
+                [300],
+                ["org_ORG-SMALL"],
+                ["Net 300"],
+                "Net 300",
+                ["whois_peeringdb"],
+                1,
+                0,
+            ),
+            ([301], ["org_ORG-TIE"], ["Net 301"], "Net 301", ["whois_peeringdb"], 1, 0),
+            (
+                [500, 501],
+                ["multisource_2_fav_new"],
+                ["Multi-Source Group (favicon_match, redirect_target)"],
+                "Multi-Source Group (favicon_match, redirect_target)",
+                ["favicon_match", "redirect_target"],
+                2,
+                0,
+            ),
+        ],
+        [
+            (
+                "['org_ORG-BIG-A']",
+                "blocked_bridge",
+                "large group tied to a PeeringDB organization by one ASN whose WHOIS organization disagrees",
+                [],
+                {},
+                [],
+            ),
+            (
+                "fav_mixed",
+                "split",
+                "favicon shared by websites of different brands",
+                [],
+                {"claro": [1, 2]},
+                [11, 12],
+            ),
+            (
+                "fav_wordpress",
+                "rejected",
+                "favicon shared by websites of different brands",
+                [],
+                {},
+                [11, 12, 13, 14],
+            ),
+            (
+                "llm_big",
+                "blocked_bridge",
+                "single signal joining large organizations",
+                [10, 10],
+                {},
+                [],
+            ),
+            (
+                "redirect_bridge",
+                "blocked_bridge",
+                "single unverified signal joining established organizations",
+                [2, 4],
+                {},
+                [],
+            ),
+            (
+                "site_rdap",
+                "rejected",
+                "website is a third-party lookup service",
+                [],
+                {},
+                [],
+            ),
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["guard_off", "guard_on"])
+def test_consolidated_output_is_pinned(enabled):
+    consolidator = _pinned_consolidator(enabled)
+    groups = consolidator.consolidate_groups()
+    assert _canonical(groups, consolidator.merge_guard_review) == PINNED[enabled]
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["guard_off", "guard_on"])
+def test_consolidation_is_repeatable(enabled):
+    """A second call on the same consolidator returns exactly the same output."""
+    consolidator = _pinned_consolidator(enabled)
+    first = consolidator.consolidate_groups()
+    first_review = consolidator.merge_guard_review
+    assert consolidator.consolidate_groups() == first
+    assert consolidator.merge_guard_review == first_review
