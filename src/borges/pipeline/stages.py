@@ -19,6 +19,7 @@ from ..analyzers import (
     RedirectAnalyzer,
     WHOISAnalyzer,
 )
+from ..analyzers.network_consolidator import paused_gc
 from ..data import (
     DataAggregator,
     DataCleaner,
@@ -1259,9 +1260,10 @@ class NetworkGroupConsolidationStage(PipelineStage):
             )
 
             # Consolidate once and build both DataFrames from the result
-            groups = consolidator.consolidate_groups()
-            summary_df = consolidator.create_summary_dataframe(groups)
-            detailed_df = consolidator.create_detailed_dataframe(groups)
+            with paused_gc():
+                groups = consolidator.consolidate_groups()
+                summary_df = consolidator.create_summary_dataframe(groups)
+                detailed_df = consolidator.create_detailed_dataframe(groups)
 
             # Store results in context
             context["consolidated_groups_summary"] = summary_df

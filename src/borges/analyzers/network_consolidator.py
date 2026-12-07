@@ -1,6 +1,8 @@
 """Consolidate network groups from different sources."""
 
+import contextlib
 import functools
+import gc
 import json
 import logging
 import traceback
@@ -17,6 +19,25 @@ from ..models import ASNetwork, NetworkGroup
 
 # Bundled public suffix list only: no network access, deterministic results
 _TLD_EXTRACT = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
+
+
+@contextlib.contextmanager
+def paused_gc():
+    """Pause the cyclic garbage collector for the duration of the block.
+
+    Consolidation allocates a few hundred thousand dicts, lists and sets while
+    the whole AS network is alive: each automatic collection then traverses
+    that large heap, and on real inputs this took more than half of the
+    consolidation time. Reference counting still frees memory; reference
+    cycles left behind are collected after the block.
+    """
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
 
 
 @functools.lru_cache(maxsize=1 << 16)
@@ -165,6 +186,10 @@ class NetworkGroupConsolidator:
         Returns:
             List of consolidated organization records
         """
+        with paused_gc():
+            return self._consolidate_groups()
+
+    def _consolidate_groups(self) -> List[Dict]:
         # FORENSIC DEBUG - REMOVE AFTER INVESTIGATION
         # logger.info("FORENSIC: Starting consolidation process")
 

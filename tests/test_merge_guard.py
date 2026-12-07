@@ -764,3 +764,24 @@ def test_stage_consolidates_once(enabled, tmp_path, monkeypatch):
         context["consolidated_groups_detailed"], fresh.create_detailed_dataframe()
     )
     assert context["merge_guard_review"] == fresh.merge_guard_review
+
+
+def test_consolidation_restores_the_garbage_collector():
+    import gc
+
+    from borges.analyzers.network_consolidator import paused_gc
+
+    assert gc.isenabled()
+    _pinned_consolidator(True).consolidate_groups()
+    assert gc.isenabled()
+    gc.disable()
+    try:
+        with paused_gc():
+            pass
+        assert not gc.isenabled()
+    finally:
+        gc.enable()
+    with pytest.raises(RuntimeError):
+        with paused_gc():
+            raise RuntimeError
+    assert gc.isenabled()
