@@ -144,6 +144,13 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   the new prompt itself. It changes the request, so cached answers are not reused and
   the gpt-4o-mini answers of the published run were not kept; whether a model now
   rejects true same-brand groups (Claro, Tigo, Vodafone) needs a new run.
+- Merge guard (when enabled): in a `favicon_match` group, ASNs whose website matches
+  `merge_guard.third_party_website_patterns` (`bgp.tools`, `rdap.`, ...) are dropped and
+  the rest of the group is split by brand, as was already done for `website` groups. A
+  lookup service's favicon says nothing about the networks listed there. Example on the
+  2025-09-29 inputs with the guard on: "Vedege SAS", 8 unrelated personal networks
+  (`as200676.net`, `*.bgp.tools`, `t-w.dev`, ...) joined by one favicon, falls apart
+  into its members. No change with the guard off.
 
 ## [1.3.0] - 2026-11-18
 

@@ -270,3 +270,29 @@ def test_kacst_and_delaware(signal, merged):
     note = group("note_211764", signal, [211764, 2], "notes of AS211764")
     partition, _ = _consolidate(KACST_UDEL, [note], enabled=True)
     assert together(partition, [8895, 34]) is merged
+
+
+def test_lookup_service_favicon_is_rejected():
+    """G2: a bgp.tools favicon on personal networks' sites (the "Vedege SAS" case)."""
+    layout = {f"ORG-{asn}": [asn] for asn in (200676, 216072, 216073, 213020)}
+    net = _orgs_network(layout, [])
+    sites = {
+        200676: "https://as200676.net",
+        216072: "https://x.bgp.tools",
+        216073: "https://y.bgp.tools",
+        213020: "https://t-w.dev",
+    }
+    for asn, site in sites.items():
+        net.as_to_website[asn] = site
+    net.network_groups = [
+        group("favicon_c150dd61", "favicon_match", sorted(sites), "c150dd61")
+    ]
+    consolidator = NetworkGroupConsolidator(
+        net, merge_guard=MergeGuardConfig(enabled=True)
+    )
+    partition = {frozenset(g["asns"]) for g in consolidator.consolidate_groups()}
+    assert all(len(g) == 1 for g in partition)
+    [record] = consolidator.merge_guard_review
+    assert record["decision"] == "rejected"
+    assert record["third_party"] == [216072, 216073]
+    assert record["dropped"] == sorted(sites)

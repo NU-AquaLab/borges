@@ -23,7 +23,7 @@ Traced examples:
 | Link | Rule (default) |
 |---|---|
 | `favicon_match` spanning ≥ 3 WHOIS organizations | Split by **brand**, the first 5 letters of the registrable domain name, or the full name when it starts with a generic word (`inter`, `telec`, …). This is the paper's "same favicon and same domain" rule. |
-| `website` | Dropped if it is a lookup service (`rdap.`, `whois.`, `bgp.tools`, …) |
+| `website` | Dropped if it is a lookup service (`rdap.`, `whois.`, `bgp.tools`, …). In a `favicon_match` group, members whose website is a lookup service are dropped and the rest is split by brand |
 | Unverified weak link (redirect, multi-brand favicon pair, ASNs in notes that only the regex found: `regex_detected`) | May not join two **established** organizations (≥ 2 ASNs) alone |
 | Relationship the LLM extracted from notes (`llm_detected`) | May not join two **large** organizations (≥ 10 ASNs) alone |
 | PeeringDB-organization pass | Optional (`peeringdb_tie_guard`, **off**): ignore single-ASN ties where WHOIS disagrees (the AS4004 pattern) |

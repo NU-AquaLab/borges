@@ -571,26 +571,46 @@ class NetworkGroupConsolidator:
         are split by brand and members without a brand partner are dropped.
         Smaller groups are kept; when their websites disagree on the brand they
         stay unverified, so the bridge guard still applies to them.
+
+        Members whose website is a lookup service (``bgp.tools``, ``rdap.``,
+        ...) are dropped first: the service's favicon says nothing about the
+        networks listed there. The rest of such a group is always split by brand.
         """
+        third_party = [
+            asn
+            for asn in group.asns
+            if self._third_party_pattern(self._asn_website(asn))
+        ]
+        members = [asn for asn in group.asns if asn not in third_party]
+
         by_brand: Dict[str, List[int]] = defaultdict(list)
-        for asn in group.asns:
+        for asn in members:
             brand = self._brand(self._asn_website(asn))
             if brand:
                 by_brand[brand].append(asn)
 
-        if len(by_brand) == 1 and sum(map(len, by_brand.values())) == len(group.asns):
-            return [self._verified(group)]
-        if self._org_span(group.asns) < self.merge_guard.brand_check_min_orgs:
-            return [self._verified(group, False)]
+        if not third_party:
+            if len(by_brand) == 1 and sum(map(len, by_brand.values())) == len(members):
+                return [self._verified(group)]
+            if self._org_span(group.asns) < self.merge_guard.brand_check_min_orgs:
+                return [self._verified(group, False)]
 
         kept = {b: sorted(a) for b, a in by_brand.items() if len(a) >= 2}
         kept_asns = {a for asns in kept.values() for a in asns}
+        details = {}
+        if third_party:
+            details["third_party"] = sorted(third_party)
         self._review(
             group,
             "split" if kept else "rejected",
-            "favicon shared by websites of different brands",
+            (
+                "favicon shared with third-party lookup-service websites"
+                if third_party
+                else "favicon shared by websites of different brands"
+            ),
             kept=dict(sorted(kept.items())),
             dropped=sorted(a for a in group.asns if a not in kept_asns),
+            **details,
         )
         return [
             NetworkGroup(
@@ -603,13 +623,19 @@ class NetworkGroupConsolidator:
             for brand, asns in sorted(kept.items())
         ]
 
-    def _is_third_party_website(self, group: NetworkGroup) -> bool:
-        """A lookup service (RIR RDAP, bgp.tools, ...) is not a network's site."""
-        host = str(group.common_attribute).lower()
-        pattern = next(
+    def _third_party_pattern(self, website: Optional[str]) -> Optional[str]:
+        """The ``third_party_website_patterns`` entry ``website`` matches, if any."""
+        if not website:
+            return None
+        host = str(website).lower()
+        return next(
             (p for p in self.merge_guard.third_party_website_patterns if p in host),
             None,
         )
+
+    def _is_third_party_website(self, group: NetworkGroup) -> bool:
+        """A lookup service (RIR RDAP, bgp.tools, ...) is not a network's site."""
+        pattern = self._third_party_pattern(group.common_attribute)
         if pattern:
             self._review(
                 group,
