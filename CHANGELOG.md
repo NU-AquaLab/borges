@@ -52,6 +52,13 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   traversing the loaded AS network); and several per-merge rebuilds are gone. The
   consolidated groups, their names and sources, both exported tables and
   `merge_guard_review` are unchanged.
+- Faster loading: on the 2025-09-29 inputs `load_data` takes 1.1 s instead of 7.3 s and
+  `whois_processing` 0.5 s instead of 5.5 s, with a lower peak memory. Each input file
+  is now parsed once per run (the PeeringDB dump was parsed twice and the AS2Org file
+  three times), the loaders no longer build a pandas Series per row, PeeringDB columns
+  that are not used are not built, WHOIS ASNs are grouped by organization in one pass,
+  and the cyclic garbage collector is paused while both stages run. The loaded AS
+  network, the PeeringDB DataFrame and the WHOIS groups are unchanged.
 - Failed lookups are cached: unreachable websites and failed or invalid favicons are
   recorded on disk (`*.redirect-failed`, `*.favicon-failed`) and a rerun reports the
   same error without contacting the host again. New setting

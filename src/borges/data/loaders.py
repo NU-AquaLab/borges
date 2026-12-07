@@ -10,6 +10,21 @@ import pandas as pd
 from ..models import ASNetwork, AutonomousSystem
 
 
+def _column(
+    df: pd.DataFrame, name: str, default: Any = None
+) -> tuple[list[Any], list[bool]]:
+    """Values of column ``name`` and whether each is not NA, as Python lists.
+
+    Same values and NA tests as ``row.get(name, default)`` and
+    ``pd.notna(...)`` over ``df.iterrows()`` rows, without building a Series
+    per row. A missing column gives ``default`` everywhere.
+    """
+    if name not in df.columns:
+        return [default] * len(df), [default is not None] * len(df)
+    column = df[name]
+    return column.tolist(), column.notna().tolist()
+
+
 class PeeringDBLoader:
     """Load and parse PeeringDB data."""
 
@@ -40,8 +55,7 @@ class PeeringDBLoader:
         """
         from ..config import get_config
 
-        data = self.load_raw()
-        df = pd.DataFrame(data["net"]["data"])
+        records = self.load_raw()["net"]["data"]
 
         # Select relevant columns
         columns = [
@@ -59,9 +73,12 @@ class PeeringDBLoader:
             "info_prefixes6",
         ]
 
-        # Keep only columns that exist
-        columns = [col for col in columns if col in df.columns]
-        df = df[columns]
+        present: set[str] = set()
+        for record in records:
+            present.update(record)
+        columns = [col for col in columns if col in present]
+        df = pd.DataFrame(records, columns=columns)
+        del records
 
         # Filter content from blocked ASNs to prevent bridge creation
         try:
@@ -110,11 +127,18 @@ class PeeringDBLoader:
 
         return df
 
-    def load_to_as_network(self, as_network: Optional[ASNetwork] = None) -> ASNetwork:
+    def load_to_as_network(
+        self,
+        as_network: ASNetwork | None = None,
+        networks: pd.DataFrame | None = None,
+    ) -> ASNetwork:
         """Load PeeringDB data into AS network structure.
 
         Args:
             as_network: Existing AS network to add to (creates new if None)
+            networks: The frame ``load_networks()`` returned for this file. Pass
+                it when the caller needs that frame too, so the ~100 MB JSON
+                dump is parsed once; it is read, not modified.
 
         Returns:
             AS network with loaded data
@@ -122,24 +146,50 @@ class PeeringDBLoader:
         if as_network is None:
             as_network = ASNetwork()
 
-        df = self.load_networks()
+        df = self.load_networks() if networks is None else networks
 
-        for _, row in df.iterrows():
+        org_ids, has_org = _column(df, "org_id")
+        websites, has_website = _column(df, "website")
+        notes, has_notes = _column(df, "notes")
+        akas, has_aka = _column(df, "aka")
+        for (
+            asn,
+            org_id,
+            org_ok,
+            name,
+            website,
+            web_ok,
+            note,
+            note_ok,
+            aka,
+            aka_ok,
+        ) in zip(
+            df["asn"].tolist(),
+            org_ids,
+            has_org,
+            _column(df, "name")[0],
+            websites,
+            has_website,
+            notes,
+            has_notes,
+            akas,
+            has_aka,
+        ):
             as_info = AutonomousSystem(
-                asn=row["asn"],
-                org_id=str(row["org_id"]) if pd.notna(row.get("org_id")) else None,
-                name=row.get("name"),
-                website=row.get("website") if pd.notna(row.get("website")) else None,
-                notes=row.get("notes") if pd.notna(row.get("notes")) else None,
-                aka=row.get("aka") if pd.notna(row.get("aka")) else None,
+                asn=asn,
+                org_id=str(org_id) if org_ok else None,
+                name=name,
+                website=website if web_ok else None,
+                notes=note if note_ok else None,
+                aka=aka if aka_ok else None,
             )
             as_network.add_as(as_info)
 
             # Store original PeeringDB organization mapping
-            if pd.notna(row.get("org_id")):
-                peeringdb_org_id = f"peeringdb_{row['org_id']}"
-                as_network.as_to_peeringdb_org[row["asn"]] = peeringdb_org_id
-                as_network.peeringdb_org_to_as[peeringdb_org_id].add(row["asn"])
+            if org_ok:
+                peeringdb_org_id = f"peeringdb_{org_id}"
+                as_network.as_to_peeringdb_org[asn] = peeringdb_org_id
+                as_network.peeringdb_org_to_as[peeringdb_org_id].add(asn)
 
         return as_network
 
@@ -159,6 +209,8 @@ class WHOISLoader:
 
         # Detect format based on file extension
         self.format = "json" if str(self.file_path).endswith(".json") else "text"
+        self._tables: tuple[pd.DataFrame, pd.DataFrame] | None = None
+        self._tables_file_size_mtime: tuple[int, int] | None = None
 
     def parse_json_as2org_file(self) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Parse JSON AS2Org file.
@@ -222,12 +274,24 @@ class WHOISLoader:
 
         The two data types are divided by lines that start with '# format:'
 
+        The file is parsed once per loader: later calls return the same two
+        frames, which callers must not modify, unless the file has changed.
+
         Returns:
             Tuple of (as_df, org_df) DataFrames
         """
-        # Route to appropriate parser based on format
-        if self.format == "json":
-            return self.parse_json_as2org_file()
+        stat = self.file_path.stat()
+        size_mtime = (stat.st_size, stat.st_mtime_ns)
+        if self._tables is None or self._tables_file_size_mtime != size_mtime:
+            if self.format == "json":
+                self._tables = self.parse_json_as2org_file()
+            else:
+                self._tables = self._parse_text_as2org_file()
+            self._tables_file_size_mtime = size_mtime
+        return self._tables
+
+    def _parse_text_as2org_file(self) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Parse the pipe-separated AS2Org format (see ``parse_as2org_file``)."""
         with open(self.file_path, "r", encoding="utf-8") as f:
             lines = f.readlines()
 
@@ -338,11 +402,13 @@ class WHOISLoader:
 
         # Process AS to organization mappings
         if not as_df.empty and "asn" in as_df.columns and "org_id" in as_df.columns:
-            for _, row in as_df.iterrows():
-                asn = row["asn"]
-                org_id = str(row["org_id"])
-
-                if pd.notna(asn) and pd.notna(org_id):
+            for asn, asn_ok, org_id in zip(
+                as_df["asn"].tolist(),
+                as_df["asn"].notna().tolist(),
+                as_df["org_id"].tolist(),
+            ):
+                if asn_ok:
+                    org_id = str(org_id)
                     as_network.as_to_org[int(asn)] = org_id
                     as_network.org_to_as[org_id].add(int(asn))
 
@@ -350,16 +416,21 @@ class WHOISLoader:
         if not org_df.empty:
             from ..models import Organization
 
-            for _, row in org_df.iterrows():
-                org_id = str(row["org_id"])
+            for org_id, name, country, source in zip(
+                org_df["org_id"].tolist(),
+                _column(org_df, "org_name", "")[0],
+                _column(org_df, "country", "")[0],
+                _column(org_df, "source", "")[0],
+            ):
+                org_id = str(org_id)
                 # Get ASNs for this organization
                 asns = list(as_network.org_to_as.get(org_id, set()))
                 if asns:  # Only create organizations that have ASNs
                     as_network.organizations[org_id] = Organization(
                         org_id=org_id,
-                        name=row.get("org_name", ""),
-                        country=row.get("country", ""),
-                        source=row.get("source", ""),
+                        name=name,
+                        country=country,
+                        source=source,
                         asns=sorted(asns),
                     )
 
@@ -380,16 +451,19 @@ class WHOISLoader:
         if not as_df.empty:
             from ..models import AutonomousSystem
 
-            for _, row in as_df.iterrows():
-                asn = int(row["asn"])
+            org_ids, has_org = _column(as_df, "org_id")
+            has_name = "aut_name" in as_df.columns
+            names = _column(as_df, "aut_name")[0]
+            for asn, org_id, org_ok, name in zip(
+                as_df["asn"].tolist(), org_ids, has_org, names
+            ):
+                asn = int(asn)
                 if asn not in as_network.autonomous_systems:
                     # This ASN is in WHOIS but not in PeeringDB, add it
                     as_info = AutonomousSystem(
                         asn=asn,
-                        org_id=(
-                            str(row["org_id"]) if pd.notna(row.get("org_id")) else None
-                        ),
-                        name=row.get("aut_name", f"AS{asn}"),
+                        org_id=str(org_id) if org_ok else None,
+                        name=name if has_name else f"AS{asn}",
                         website=None,  # WHOIS doesn't have website info
                         notes=f"WHOIS-only ASN (not in PeeringDB)",
                         aka=None,

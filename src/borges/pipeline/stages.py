@@ -85,6 +85,27 @@ def find_input_file(config_path: str, input_dir: Path) -> Optional[Path]:
     return None
 
 
+def _url_to_asn(df: pd.DataFrame) -> dict[Any, list[Any]]:
+    """ASNs of each website in ``df`` (PeeringDB frame), in row order."""
+    url_to_asn: dict[Any, list[Any]] = {}
+    for url, url_ok, asn in zip(
+        df["website"].tolist(), df["website"].notna().tolist(), df["asn"].tolist()
+    ):
+        if url_ok:
+            if url not in url_to_asn:
+                url_to_asn[url] = []
+            url_to_asn[url].append(asn)
+    return url_to_asn
+
+
+def _same_file(a: Path | None, b: Path) -> bool:
+    """Whether ``a`` and ``b`` name the same existing file."""
+    try:
+        return a is not None and Path(a).samefile(b)
+    except OSError:
+        return False
+
+
 class PipelineStage:
     """Base class for pipeline stages."""
 
@@ -151,6 +172,10 @@ class LoadDataStage(PipelineStage):
 
     def run(self, context: Dict[str, Any]) -> PipelineResult:
         """Load data into AS network."""
+        with paused_gc():
+            return self._load(context)
+
+    def _load(self, context: Dict[str, Any]) -> PipelineResult:
         start_time = datetime.utcnow()
         logger.info(f"Starting {self.name}")
 
@@ -181,7 +206,8 @@ class LoadDataStage(PipelineStage):
 
             logger.info(f"Loading PeeringDB from {peeringdb_path}")
             pdb_loader = PeeringDBLoader(peeringdb_path)
-            as_network = pdb_loader.load_to_as_network(as_network)
+            peeringdb_df = pdb_loader.load_networks()
+            as_network = pdb_loader.load_to_as_network(as_network, peeringdb_df)
 
             # Load WHOIS data if available with flexible file finding
             if "whois" in input_overrides:
@@ -197,6 +223,7 @@ class LoadDataStage(PipelineStage):
                 logger.info(f"Loading WHOIS from {whois_path}")
                 whois_loader = WHOISLoader(whois_path)
                 as_network = whois_loader.load_to_as_network(as_network)
+                context["whois_loader"] = whois_loader
             else:
                 logger.info(
                     f"WHOIS file not found (searched for patterns matching: {whois_config_path}), skipping"
@@ -204,7 +231,6 @@ class LoadDataStage(PipelineStage):
 
             # Store in context
             context["as_network"] = as_network
-            peeringdb_df = pdb_loader.load_networks()
             context["peeringdb_df"] = peeringdb_df
 
             # Validate loaded data
@@ -415,13 +441,7 @@ class RedirectAnalysisStage(PipelineStage):
                 # Create URL to ASN mapping
                 url_to_asn = {}
                 if "asn" in df.columns and "website" in df.columns:
-                    for _, row in df.iterrows():
-                        if pd.notna(row.get("website")):
-                            url = row["website"]
-                            asn = row["asn"]
-                            if url not in url_to_asn:
-                                url_to_asn[url] = []
-                            url_to_asn[url].append(asn)
+                    url_to_asn = _url_to_asn(df)
                 else:
                     logger.warning(
                         f"Required columns missing from dataframe. Available columns: {list(df.columns) if df is not None else 'None'}"
@@ -1035,6 +1055,10 @@ class WHOISProcessingStage(PipelineStage):
 
     def run(self, context: Dict[str, Any]) -> PipelineResult:
         """Process WHOIS data."""
+        with paused_gc():
+            return self._process(context)
+
+    def _process(self, context: Dict[str, Any]) -> PipelineResult:
         start_time = datetime.utcnow()
         logger.info(f"Starting {self.name}")
 
@@ -1067,7 +1091,9 @@ class WHOISProcessingStage(PipelineStage):
             as_network = context["as_network"]
 
             # Load WHOIS data
-            loader = WHOISLoader(whois_path)
+            loader = context.pop("whois_loader", None)
+            if not _same_file(getattr(loader, "file_path", None), whois_path):
+                loader = WHOISLoader(whois_path)
             df = loader.load()
 
             # Initialize analyzer
