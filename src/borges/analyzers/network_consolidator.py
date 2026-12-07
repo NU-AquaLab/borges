@@ -1311,6 +1311,7 @@ class NetworkGroupConsolidator:
             "shared_domain": "domain_analysis",
             "favicon_match": "favicon_analysis",
             "organization_related": "llm_analysis",
+            "regex_detected": "notes_regex",
         }
         return source_mapping.get(group_type, group_type)
 

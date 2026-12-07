@@ -87,30 +87,79 @@ class ASNetwork:
                 self.website_to_as[normalized_website].add(as_info.asn)
 
     def add_relationship(self, relationship: ASRelationship) -> None:
-        """Add an AS relationship.
+        """Add an AS relationship and the network groups it implies.
+
+        WHOIS relationships give a ``sibling_as`` group. Notes/aka relationships
+        give an ``llm_detected`` group for the ASNs the LLM reported and a
+        ``regex_detected`` group for the ASNs only the regex found, so the
+        merge guard can treat a regex-only mention as a weak signal. A
+        relationship without provenance (older runs) gives one ``llm_detected``
+        group, as before.
 
         Args:
             relationship: AS relationship information
         """
         self.as_relationships.append(relationship)
 
-        # Auto-create network group if there are related ASNs
-        if relationship.related_asns and len(relationship.related_asns) > 0:
-            # Create a network group from the relationship
-            all_asns = [relationship.source_asn] + relationship.related_asns
-            group = NetworkGroup(
-                group_id=f"llm_relationship_{relationship.source_asn}",
-                group_type="llm_detected",
-                asns=all_asns,
-                common_attribute=f"LLM detected relationship from AS{relationship.source_asn}",
-                metadata={
-                    "source_asn": relationship.source_asn,
-                    "confidence": relationship.confidence,
-                    "detected_by": relationship.detected_by,
-                    "relationship_type": relationship.relationship_type,
-                },
+        if not relationship.related_asns:
+            return
+
+        source = relationship.source_asn
+        metadata = {
+            "source_asn": source,
+            "confidence": relationship.confidence,
+            "detected_by": relationship.detected_by,
+            "relationship_type": relationship.relationship_type,
+        }
+        llm_asns = getattr(relationship, "llm_asns", None)
+        regex_only_asns = getattr(relationship, "regex_only_asns", None)
+
+        if relationship.detected_by == "whois_analysis":
+            parts = [
+                (
+                    f"whois_relationship_{source}",
+                    "sibling_as",
+                    relationship.related_asns,
+                    f"WHOIS siblings of AS{source}",
+                )
+            ]
+        elif llm_asns is None and regex_only_asns is None:
+            parts = [
+                (
+                    f"llm_relationship_{source}",
+                    "llm_detected",
+                    relationship.related_asns,
+                    f"LLM detected relationship from AS{source}",
+                )
+            ]
+        else:
+            parts = [
+                (
+                    f"llm_relationship_{source}",
+                    "llm_detected",
+                    llm_asns or [],
+                    f"LLM detected relationship from AS{source}",
+                ),
+                (
+                    f"regex_relationship_{source}",
+                    "regex_detected",
+                    regex_only_asns or [],
+                    f"ASNs written in the notes of AS{source}",
+                ),
+            ]
+
+        for group_id, group_type, related, attribute in parts:
+            if not related:
+                continue
+            self.network_groups.append(
+                NetworkGroup(
+                    group_id=group_id,
+                    group_type=group_type,
+                    asns=[source] + list(related),
+                    common_attribute=attribute,
+                    metadata=dict(metadata),
+                )
             )
-            self.network_groups.append(group)
 
     def add_domain_mapping(self, domain: str, asns: List[int]) -> None:
         """Add domain to AS mapping.
@@ -288,6 +337,8 @@ class ASNetwork:
                     "confidence": rel.confidence,
                     "detected_by": rel.detected_by,
                     "evidence": rel.evidence,
+                    "llm_asns": getattr(rel, "llm_asns", None),
+                    "regex_only_asns": getattr(rel, "regex_only_asns", None),
                 }
             )
         df_rel = pd.DataFrame(rel_data) if rel_data else pd.DataFrame()

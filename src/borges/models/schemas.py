@@ -78,6 +78,15 @@ class ASRelationship(BaseModel):
     evidence: Optional[str] = Field(None, description="Evidence for relationship")
     detected_by: str = Field(..., description="Detection method")
     error: Optional[str] = Field(None, description="LLM request or parse failure")
+    # Provenance of related_asns for notes/aka relationships: what the LLM
+    # reported (after validation) and what only the regex found. None when
+    # unknown (WHOIS relationships, relationships from older runs)
+    llm_asns: Optional[List[int]] = Field(
+        None, description="Related ASNs reported by the LLM"
+    )
+    regex_only_asns: Optional[List[int]] = Field(
+        None, description="Related ASNs found only by the regex"
+    )
 
     @validator("related_asns")
     def validate_related_asns(cls, v, values):

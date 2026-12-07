@@ -102,6 +102,25 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   (2 ASNs). "DNS-OARC" (51 ASNs, 13 organizations: NIX.CZ, TorIX, Ninja-IX, United-IX,
   Hivane and other IXPs that each host an AS112 node) splits back into its members.
   AS65000 (private use) leaves "Xfiber Internet".
+- ASNs that only the regex finds in `notes`/`aka` are kept apart from the LLM's answer.
+  The regex reads every `AS<n>` in the text, so upstream and peer lists ("Peering with:
+  Datacamp AS60068; Lumen AS3356") became siblings whatever the LLM said; in the
+  published 2025-09-29 run 189 of 766 notes relationships existed only because of it.
+  `ASRelationship` records `llm_asns` and `regex_only_asns` (also written to the
+  `relationships` output), and each relationship now gives an `llm_detected` group with
+  the LLM's ASNs and a new `regex_detected` group with the regex-only ones. WHOIS
+  relationships give `sibling_as` groups instead of being labeled `llm_detected`, so
+  `llm_detected` counts only notes relationships again. `regex_detected` is a weak
+  signal of the merge guard (`merge_guard.weak_signals`): it can still attach a lone
+  ASN to an organization but, with the guard on, cannot join two organizations of 2 or
+  more ASNs unless another kind of evidence connects them. **With the guard off (the
+  default) the groups are the same as before**; only `sources` (`notes_regex`) and group
+  ids change. With the guard on, examples on the 2025-09-29 inputs: Quad9's note listing
+  its hosts (PCH AS42, i3D, EdgeUno, ...) and QIX's transit donors no longer join
+  Netnod, PCH, Quad9, RIPE NCC and others into one 61-ASN group spanning 21 WHOIS
+  organizations; St. Joseph Cable's upstreams (PLDT AS9299, Infinivan AS135607) no
+  longer join PLDT to BBIX. True links that only the regex found and that join two
+  multi-ASN organizations are lost too, e.g. AS8404 and AS6830 (both Liberty Global).
 
 ## [1.3.0] - 2026-11-18
 

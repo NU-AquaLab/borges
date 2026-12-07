@@ -9,6 +9,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -401,6 +402,79 @@ class TestAnswerShapes:
         assert relationship.error is None
         # the regex adds the ASNs in the text whatever the model said
         assert sorted(relationship.related_asns) == [1500, 1501]
+        # ... and the relationship records which ones the model reported
+        model_said = [1500, 1501] if reply.startswith("[") else []
+        assert relationship.llm_asns == model_said
+        assert relationship.regex_only_asns == sorted({1500, 1501} - set(model_said))
+
+
+# Verbatim excerpts of PeeringDB notes from the 2025-09-29 run, the model's
+# answer, and the expected ASNs of the llm_detected and regex_detected groups
+NOTES_PROVENANCE = [
+    (
+        216444,
+        "Peering with:\nDatacamp Limited AS60068;\nLumen technologies inc. AS3356.",
+        [],
+        [],
+        [3356, 60068],
+    ),
+    (
+        141676,
+        "currently receives full BGP table from:\n\n- PLDT (AS9299)\n"
+        "- Infinivan (AS135607)",
+        [],
+        [],
+        [9299, 135607],
+    ),
+    (
+        4589,
+        "acquired by GTT Communications and is no longer directly peering.  "
+        "Please visit the GTT / AS3257 PeeringDB entry",
+        [3257],
+        [3257],
+        [],
+    ),
+    (
+        3320,
+        "Related networks:\n- AS48951 TSI-IAS (T-Systems)\n"
+        "- AS5483 Magyar Telekom\n- AS5391 Croatian Telecom",
+        [48951],
+        [48951],
+        [5391, 5483],
+    ),
+    (
+        211764,
+        "- **(211764:1:0) (0:PEER-AS1) (0:PEER-AS2):** The route servers "
+        "redistribute your prefixes to all (other) peers except PEER-AS1&AS2",
+        [],
+        [],
+        [],
+    ),
+]
+
+
+@pytest.mark.parametrize("source, notes, answer, llm, regex_only", NOTES_PROVENANCE)
+def test_regex_matches_are_kept_apart_from_the_llm_answer(
+    use_llm, source, notes, answer, llm, regex_only
+):
+    """F2: the regex no longer turns an upstream list into LLM-detected siblings."""
+    use_llm()
+    relationship = ASRelationshipAnalyzer()._relationship_from_response(
+        source, notes, "", SimpleNamespace(content=json.dumps({"ASs": answer}))
+    )
+    assert relationship.llm_asns == llm
+    assert relationship.regex_only_asns == regex_only
+    assert sorted(relationship.related_asns) == sorted(llm + regex_only)
+
+    network = ASNetwork()
+    network.add_relationship(relationship)
+    groups = {g.group_type: g.asns for g in network.network_groups}
+    expected = {}
+    if llm:
+        expected["llm_detected"] = sorted([source] + llm)
+    if regex_only:
+        expected["regex_detected"] = sorted([source] + regex_only)
+    assert groups == expected
 
 
 def workers_ai_error(code: int, message: str):

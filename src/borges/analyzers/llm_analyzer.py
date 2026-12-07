@@ -174,6 +174,9 @@ class ASRelationshipAnalyzer:
     ) -> ASRelationship:
         """Parse and validate the LLM answer, and add the regex matches.
 
+        ``related_asns`` is the union of both; ``llm_asns`` and
+        ``regex_only_asns`` say where each ASN came from.
+
         Raises:
             OutputParserException: If the answer is not valid JSON
             ValueError: If the JSON is not a list of ASNs (see answer_asns)
@@ -209,6 +212,12 @@ class ASRelationshipAnalyzer:
             asn_num for asn_num in all_asns if asn_num not in self.asn_blocklist
         ]
 
+        # Keep the provenance: the regex reads every AS<n> in the text,
+        # upstreams and peers included, whatever the LLM answered
+        from_llm = set(validated_llm_asns)
+        llm_asns = sorted(a for a in all_asns if a in from_llm)
+        regex_only_asns = sorted(a for a in all_asns if a not in from_llm)
+
         # Calculate dynamic confidence score
         confidence = self._calculate_confidence(
             llm_asns=validated_llm_asns, text_asns=text_asns, notes=notes, aka=aka
@@ -221,6 +230,8 @@ class ASRelationshipAnalyzer:
             confidence=confidence,
             evidence=f"Notes: {notes}" if notes else f"AKA: {aka}" if aka else None,
             detected_by="llm_analysis",
+            llm_asns=llm_asns,
+            regex_only_asns=regex_only_asns,
         )
 
     def analyze_dataframe(self, df: pd.DataFrame) -> List[ASRelationship]:

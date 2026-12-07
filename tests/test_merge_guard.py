@@ -197,3 +197,76 @@ def test_peeringdb_organization_corroborates_a_bridge():
         consolidator.consolidate_groups()
         blocked = {r["group_id"] for r in consolidator.merge_guard_review}
         assert ("fav_pair" in blocked) is not corroborate
+
+
+def _orgs_network(layout, groups):
+    """WHOIS organizations from ``{org_id: asns}`` plus analysis groups."""
+    net = ASNetwork()
+    for org_id, asns in layout.items():
+        for asn in asns:
+            net.add_as(AutonomousSystem(asn=asn, org_id=org_id, name=f"AS{asn}"))
+        net.organizations[org_id] = Organization(
+            org_id=org_id, name=org_id, asns=sorted(asns)
+        )
+    net.network_groups = groups
+    return net
+
+
+def _consolidate(layout, groups, enabled):
+    consolidator = NetworkGroupConsolidator(
+        _orgs_network(layout, groups), merge_guard=MergeGuardConfig(enabled=enabled)
+    )
+    result = consolidator.consolidate_groups()
+    return {frozenset(g["asns"]) for g in result}, consolidator.merge_guard_review
+
+
+TWO_ORGS = {"ORG-A": list(range(1, 13)), "ORG-B": list(range(21, 33)), "ORG-C": [41]}
+
+
+@pytest.mark.parametrize("signal", ["llm_detected", "regex_detected"])
+def test_one_note_joins_everything_without_guard(signal):
+    """Transitive closure: one 3-ASN note joins two 12-ASN organizations."""
+    note = group("note_41", signal, [41, 1, 21], "notes of AS41")
+    partition, review = _consolidate(TWO_ORGS, [note], enabled=False)
+    assert frozenset([41, *TWO_ORGS["ORG-A"], *TWO_ORGS["ORG-B"]]) in partition
+    assert not review
+
+
+def test_regex_only_note_cannot_join_established_orgs():
+    """F2: ASNs only the regex found are a weak signal."""
+    note = group("regex_relationship_41", "regex_detected", [41, 1, 21])
+    partition, review = _consolidate(TWO_ORGS, [note], enabled=True)
+    assert not together(partition, [1, 21])
+    [record] = review
+    assert record["decision"] == "blocked_bridge"
+    assert record["reason"] == (
+        "single unverified signal joining established organizations"
+    )
+
+
+def test_regex_only_note_still_attaches_a_lone_asn():
+    note = group("regex_relationship_41", "regex_detected", [41, 1])
+    partition, review = _consolidate(TWO_ORGS, [note], enabled=True)
+    assert together(partition, [41, *TWO_ORGS["ORG-A"]])
+    assert not review
+
+
+KACST_UDEL = {
+    "ORG-KA17-RIPE": [8895, 20759, 208520, 210859, 211764],
+    "UNIVER-19-Z-ARIN": [2, 34],
+}
+
+
+@pytest.mark.parametrize(
+    "signal, merged", [("regex_detected", False), ("llm_detected", True)]
+)
+def test_kacst_and_delaware(signal, merged):
+    """AS211764's "PEER-AS1&AS2" (fixed at extraction by F1), as a group.
+
+    As a regex-only group the guard stops it. As an LLM group it still merges:
+    the large-organization rule needs 10 ASNs on both sides (gap G1, left to
+    the maintainer).
+    """
+    note = group("note_211764", signal, [211764, 2], "notes of AS211764")
+    partition, _ = _consolidate(KACST_UDEL, [note], enabled=True)
+    assert together(partition, [8895, 34]) is merged
