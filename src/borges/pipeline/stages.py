@@ -85,9 +85,9 @@ def find_input_file(config_path: str, input_dir: Path) -> Optional[Path]:
     return None
 
 
-def _url_to_asn(df: pd.DataFrame) -> Dict[Any, List[Any]]:
+def _url_to_asn(df: pd.DataFrame) -> dict[Any, list[Any]]:
     """ASNs of each website in ``df`` (PeeringDB frame), in row order."""
-    url_to_asn: Dict[Any, List[Any]] = {}
+    url_to_asn: dict[Any, list[Any]] = {}
     for url, url_ok, asn in zip(
         df["website"].tolist(), df["website"].notna().tolist(), df["asn"].tolist()
     ):
@@ -98,7 +98,7 @@ def _url_to_asn(df: pd.DataFrame) -> Dict[Any, List[Any]]:
     return url_to_asn
 
 
-def _same_file(a: Optional[Path], b: Path) -> bool:
+def _same_file(a: Path | None, b: Path) -> bool:
     """Whether ``a`` and ``b`` name the same existing file."""
     try:
         return a is not None and Path(a).samefile(b)
@@ -172,8 +172,6 @@ class LoadDataStage(PipelineStage):
 
     def run(self, context: Dict[str, Any]) -> PipelineResult:
         """Load data into AS network."""
-        # Parsing allocates millions of small objects: automatic collections
-        # would traverse them again and again
         with paused_gc():
             return self._load(context)
 
@@ -225,7 +223,6 @@ class LoadDataStage(PipelineStage):
                 logger.info(f"Loading WHOIS from {whois_path}")
                 whois_loader = WHOISLoader(whois_path)
                 as_network = whois_loader.load_to_as_network(as_network)
-                # WHOISProcessingStage reuses the parsed file
                 context["whois_loader"] = whois_loader
             else:
                 logger.info(
@@ -1096,7 +1093,7 @@ class WHOISProcessingStage(PipelineStage):
 
             as_network = context["as_network"]
 
-            # Load WHOIS data, reusing the file load_data parsed
+            # Load WHOIS data
             loader = context.pop("whois_loader", None)
             if not _same_file(getattr(loader, "file_path", None), whois_path):
                 loader = WHOISLoader(whois_path)

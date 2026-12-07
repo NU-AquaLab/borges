@@ -12,7 +12,7 @@ from ..models import ASNetwork, AutonomousSystem
 
 def _column(
     df: pd.DataFrame, name: str, default: Any = None
-) -> tuple[List[Any], List[bool]]:
+) -> tuple[list[Any], list[bool]]:
     """Values of column ``name`` and whether each is not NA, as Python lists.
 
     Same values and NA tests as ``row.get(name, default)`` and
@@ -73,8 +73,7 @@ class PeeringDBLoader:
             "info_prefixes6",
         ]
 
-        # Keep only columns that exist, without building the other ~40
-        present = set()
+        present: set[str] = set()
         for record in records:
             present.update(record)
         columns = [col for col in columns if col in present]
@@ -130,8 +129,8 @@ class PeeringDBLoader:
 
     def load_to_as_network(
         self,
-        as_network: Optional[ASNetwork] = None,
-        networks: Optional[pd.DataFrame] = None,
+        as_network: ASNetwork | None = None,
+        networks: pd.DataFrame | None = None,
     ) -> ASNetwork:
         """Load PeeringDB data into AS network structure.
 
@@ -210,9 +209,8 @@ class WHOISLoader:
 
         # Detect format based on file extension
         self.format = "json" if str(self.file_path).endswith(".json") else "text"
-        # parse_as2org_file() result and the (size, mtime) of the file it read
-        self._tables: Optional[tuple[pd.DataFrame, pd.DataFrame]] = None
-        self._tables_stat: Optional[tuple[int, int]] = None
+        self._tables: tuple[pd.DataFrame, pd.DataFrame] | None = None
+        self._tables_file_size_mtime: tuple[int, int] | None = None
 
     def parse_json_as2org_file(self) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Parse JSON AS2Org file.
@@ -282,14 +280,14 @@ class WHOISLoader:
         Returns:
             Tuple of (as_df, org_df) DataFrames
         """
-        st = self.file_path.stat()
-        stat = (st.st_size, st.st_mtime_ns)
-        if self._tables is None or self._tables_stat != stat:
+        stat = self.file_path.stat()
+        size_mtime = (stat.st_size, stat.st_mtime_ns)
+        if self._tables is None or self._tables_file_size_mtime != size_mtime:
             if self.format == "json":
                 self._tables = self.parse_json_as2org_file()
             else:
                 self._tables = self._parse_text_as2org_file()
-            self._tables_stat = stat
+            self._tables_file_size_mtime = size_mtime
         return self._tables
 
     def _parse_text_as2org_file(self) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -409,7 +407,6 @@ class WHOISLoader:
                 as_df["asn"].notna().tolist(),
                 as_df["org_id"].tolist(),
             ):
-                # str() of a value is never NA, so only the ASN can be missing
                 if asn_ok:
                     org_id = str(org_id)
                     as_network.as_to_org[int(asn)] = org_id
