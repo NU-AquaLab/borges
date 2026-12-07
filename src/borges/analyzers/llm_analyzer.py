@@ -1,6 +1,7 @@
 """LLM-based analysis for sibling relationships and favicon identification."""
 
 import base64
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -174,6 +175,9 @@ class ASRelationshipAnalyzer:
     ) -> ASRelationship:
         """Parse and validate the LLM answer, and add the regex matches.
 
+        ``related_asns`` is the union of both; ``llm_asns`` and
+        ``regex_only_asns`` say where each ASN came from.
+
         Raises:
             OutputParserException: If the answer is not valid JSON
             ValueError: If the JSON is not a list of ASNs (see answer_asns)
@@ -209,6 +213,12 @@ class ASRelationshipAnalyzer:
             asn_num for asn_num in all_asns if asn_num not in self.asn_blocklist
         ]
 
+        # Keep the provenance: the regex reads every AS<n> in the text,
+        # upstreams and peers included, whatever the LLM answered
+        from_llm = set(validated_llm_asns)
+        llm_asns = sorted(a for a in all_asns if a in from_llm)
+        regex_only_asns = sorted(a for a in all_asns if a not in from_llm)
+
         # Calculate dynamic confidence score
         confidence = self._calculate_confidence(
             llm_asns=validated_llm_asns, text_asns=text_asns, notes=notes, aka=aka
@@ -221,6 +231,8 @@ class ASRelationshipAnalyzer:
             confidence=confidence,
             evidence=f"Notes: {notes}" if notes else f"AKA: {aka}" if aka else None,
             detected_by="llm_analysis",
+            llm_asns=llm_asns,
+            regex_only_asns=regex_only_asns,
         )
 
     def analyze_dataframe(self, df: pd.DataFrame) -> List[ASRelationship]:
@@ -402,6 +414,62 @@ class ASRelationshipAnalyzer:
         return self.api_usage
 
 
+# The favicon_analysis prompt asks the model to end with "VERDICT: SAME" or
+# "VERDICT: DIFFERENT"; the last such line decides
+_FAVICON_VERDICT = re.compile(
+    r"VERDICT\s*:\s*[*_`\s]*(SAME|DIFFERENT)\b", re.IGNORECASE
+)
+# Without a verdict line (older cached answers, models that ignore the
+# instruction) an answer that rejects the group in words is a rejection, even
+# when it also says "same organization" ("NOT THE SAME ORGANIZATION")
+_FAVICON_REJECTION = re.compile(
+    r"\b(reject(ed)?|not the same|not from the same|do(es)? not belong|not related"
+    r"|unrelated|different (organizations|companies|brands)|cannot be grouped"
+    r"|should not be grouped)\b",
+    re.IGNORECASE,
+)
+# "Not one of the rejected icons", "no conflicting or unrelated sites", "not
+# multiple domains from different organizations": rejection wording negated in
+# the same clause is not a rejection
+_FAVICON_NEGATED_REJECTION = re.compile(
+    r"(?:\b(?:not|no|none|never)\b|n't\b)[^.,;:!?\n\u2014]{0,40}?"
+    r"(?:reject\w*|unrelated|different (?:organizations|companies|brands))",
+    re.IGNORECASE,
+)
+# ... and otherwise one of these phrases accepts it, as before
+_FAVICON_ACCEPTANCE = (
+    "same organization",
+    "same company",
+    "same brand",
+    "belong to",
+    "subsidiary",
+)
+
+
+def favicon_answer_accepts(answer: Optional[str]) -> bool:
+    """Whether a ``favicon_analysis`` answer says the websites are one organization.
+
+    The last ``VERDICT: SAME`` / ``VERDICT: DIFFERENT`` line decides. Without
+    one, an answer with rejection wording ("REJECT", "not the same", ...) is a
+    rejection, unless the wording is negated in the same clause ("not one of
+    the rejected icons"); otherwise it is accepted only if it contains a
+    same-organization phrase. Request failures
+    (``Error: ...``) and empty answers are rejections.
+    """
+    if not answer:
+        return False
+    text = answer.strip()
+    if text.startswith("Error:"):
+        return False
+    verdicts = _FAVICON_VERDICT.findall(text)
+    if verdicts:
+        return verdicts[-1].upper() == "SAME"
+    if _FAVICON_REJECTION.search(_FAVICON_NEGATED_REJECTION.sub(" ", text)):
+        return False
+    lower = text.lower()
+    return any(phrase in lower for phrase in _FAVICON_ACCEPTANCE)
+
+
 class FaviconAnalyzer:
     """Analyze favicons using LLM vision capabilities."""
 
@@ -574,6 +642,7 @@ class FaviconAnalyzer:
             is_hosting=is_hosting,
             confidence=confidence,
             llm_response=response.content,
+            same_organization=favicon_answer_accepts(response.content),
         )
 
     def _error_analysis(

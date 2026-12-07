@@ -55,6 +55,14 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   lower `max_workers` or raise `ulimit -n`.
 - Scraper errors are reported as the underlying exception (for example
   `404 Client Error: ...`) instead of tenacity's `RetryError[...]` wrapper.
+- `website` group ids are derived with SHA-256 of the website (`website_<16 hex>`)
+  instead of Python's `hash()`, which is salted per process, so the same website gets
+  the same id in every run and `merge_guard_review` files can be compared between runs.
+- `scripts/evaluate_merge_guard.py` replays a configuration the way a new run would: it
+  rebuilds `website` groups from the replayed PeeringDB data (so
+  `peeringdb_asn_exclusions` and the blocklists apply to them) and drops the notes
+  groups of ASNs in `asn_blocklist`. Before, stored groups were replayed as they were,
+  which made new exclusions look ineffective on old runs.
 
 ### Changed (results)
 
@@ -89,6 +97,88 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   check looks for (or a rambling one stops before reaching them), so some favicon
   groups can appear or disappear. Runs with the default settings, and every run against
   the OpenAI API, are unchanged.
+- Special-purpose and placeholder ASNs are no longer read from PeeringDB `notes` and
+  `aka`, neither by the regex nor from the LLM answer. Rejected: IANA special-purpose
+  and reserved numbers (0, 23456, 64496-131071, 4200000000-4294967295), the ASNs in the
+  new setting `processing.shared_asns` (default `[112]`, the AS112 anycast project,
+  which many unrelated IXPs host), and route-server placeholders written as
+  `PEER-AS1&AS2`, `PEER-AS1/AS2` or `PEER-AS1, AS2` (only `PEER-AS1` was masked, so the
+  regex read `AS2`). None of these numbers can name a sibling. Examples on the inputs of
+  the published 2025-09-29 run: "University of Delaware" (7 ASNs, 2 WHOIS organizations)
+  was KACST (Saudi Arabia) plus the University of Delaware, joined by AS211764's note
+  "except PEER-AS1&AS2"; it is now KACST (5 ASNs) and the University of Delaware
+  (2 ASNs). "DNS-OARC" (51 ASNs, 13 organizations: NIX.CZ, TorIX, Ninja-IX, United-IX,
+  Hivane and other IXPs that each host an AS112 node) splits back into its members:
+  DNS-OARC is 2 ASNs, Ninja-IX 30, NIX.CZ 4, TorIX 3, ... AS65000 (private use) leaves
+  "Xfiber Internet" (17 to 16 ASNs). In all, 11 ASNs leave 11 of the 766 notes
+  relationships (8 of them AS112) and 8 relationships become empty. Groups spanning 10
+  or more WHOIS organizations: 33 to 32 with the merge guard off, 15 to 14 with it on
+  (offline replay of the stored relationships, see `scripts/evaluate_merge_guard.py`).
+- ASNs that only the regex finds in `notes`/`aka` are kept apart from the LLM's answer.
+  The regex reads every `AS<n>` in the text, so upstream and peer lists ("Peering with:
+  Datacamp AS60068; Lumen AS3356") became siblings whatever the LLM said; in the
+  published 2025-09-29 run 190 of 766 notes relationships existed only because of it
+  (the stored confidence shows where the LLM returned nothing).
+  `ASRelationship` records `llm_asns` and `regex_only_asns` (also written to the
+  `relationships` output), and each relationship now gives an `llm_detected` group with
+  the LLM's ASNs and a new `regex_detected` group with the regex-only ones. WHOIS
+  relationships give `sibling_as` groups instead of being labeled `llm_detected`, so
+  `llm_detected` counts only notes relationships again. `regex_detected` is a weak
+  signal of the merge guard (`merge_guard.weak_signals`): it can still attach a lone
+  ASN to an organization but, with the guard on, cannot join two organizations of 2 or
+  more ASNs unless another kind of evidence connects them. The guard counts
+  `llm_detected` and `regex_detected` as one kind of evidence, since both come from the
+  same notes, so one never corroborates the other. **With the guard off (the default)
+  the groups are the same as before** (verified on the 2025-09-29 inputs); only
+  `sources` (`notes_regex`) and group ids change. With the guard on, on the 2025-09-29
+  inputs (after the change above), 9 regex-only groups are blocked and groups spanning
+  10 or more WHOIS organizations go from 14 to 12. Blocked and false: Quad9's note
+  listing its hosts (PCH AS42, i3D, EdgeUno, ...) and QIX's transit donors (the group of
+  Netnod, PCH, Quad9, RIPE NCC and others, 24 ASNs / 14 organizations with the guard on,
+  61 / 21 off, becomes Quad9 3 ASNs and PCH 4), iFog's "infrastructure from either
+  AS34927 or AS58299", IT Prosteer's and AS203020's upstreams. Blocked and true (lost):
+  AS8404 and AS6830 (both Liberty Global, "part of AS-AORTA"), AS29551 and AS31025
+  (aixit, part of IAG); AS4770 and AS55736 is unverified.
+- The favicon stage reads the vision model's verdict instead of looking for phrases.
+  It kept a favicon group whenever the answer contained "same organization", "related",
+  "belong to", "claro", "telmex" or similar, so "REJECT — NOT THE SAME ORGANIZATION"
+  kept the group: 1,904 of the 1,915 cached `qwen3-vl:8b-instruct` answers of the
+  2026-11-04 open-weight run passed. The `favicon_analysis` prompt now ends by asking
+  for one line, `VERDICT: SAME` or `VERDICT: DIFFERENT`, and only a final
+  `VERDICT: SAME` keeps the group. Answers without that line (models that ignore it)
+  are rejected when they use rejection wording ("reject", "not the same", "do not
+  belong", "unrelated", "different organizations", ...) that is not itself negated
+  ("not one of the rejected icons"), and otherwise accepted only with one of the
+  phrases "same organization", "same company", "same brand", "belong to",
+  "subsidiary"; the company names and the bare word "related" are gone. Failed
+  requests (`Error: ...`) are rejections. `FaviconAnalysis.same_organization` holds the
+  decision. On the 1,915 cached answers (no verdict line, so the fallback decides):
+  843 accepted and 1,072 rejected, against 1,904 and 11 before; where the answer ends
+  with an explicit yes or no (1,446 answers) the rule agrees with it 1,436 times
+  (6 yes read as reject, 4 no read as accept). Expected effect: favicon groups of
+  unrelated websites with a template icon ("Deepnet" 34 ASNs / 31 WHOIS organizations,
+  "Ydio LLC" 36 / 26, "ROS Telecom" 21 / 20 on the 2025-09-29 inputs) are dropped at the
+  source instead of only by the merge guard's brand check. Not measured: the effect of
+  the new prompt itself. It changes the request, so cached answers are not reused and
+  the gpt-4o-mini answers of the published run were not kept; whether a model now
+  rejects true same-brand groups (Claro, Tigo, Vodafone) needs a new run.
+- Merge guard (when enabled): in a `favicon_match` group, ASNs whose website matches
+  `merge_guard.third_party_website_patterns` (`bgp.tools`, `rdap.`, ...) are dropped and
+  the rest of the group is split by brand, as was already done for `website` groups. A
+  lookup service's favicon says nothing about the networks listed there. On the
+  2025-09-29 inputs with the guard on, 4 favicon groups change: "Vedege SAS", 8
+  unrelated personal networks whose websites are `bgp.tools` pages, and 4 LACNIC
+  networks whose websites are `rdap.lacnic.net` pages fall apart into their members;
+  "ARIN Operations" (91 ASNs) was ARIN plus the Navy Network Information Center, whose
+  AS1988 and AS1989 list `rdap.arin.net` as website, and is now NNIC (85 ASNs) and ARIN
+  (6 ASNs); a `bgp.he.net` page leaves a Hurricane Electric group. No change with the
+  guard off.
+- The final pass that merges groups sharing a PeeringDB organization is now transitive.
+  When a PeeringDB organization touched two groups that were each already being merged
+  with others, it was added to the first cluster only: the two clusters stayed apart
+  and the shared group was written twice, so its ASNs appeared in two final groups.
+  It now uses a union-find over the groups. No preserved run triggers it (no ASN is in
+  two final groups on the 2025-09-29 inputs); listed here because it can change groups.
 
 ## [1.3.0] - 2026-11-18
 

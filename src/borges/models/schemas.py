@@ -78,6 +78,15 @@ class ASRelationship(BaseModel):
     evidence: Optional[str] = Field(None, description="Evidence for relationship")
     detected_by: str = Field(..., description="Detection method")
     error: Optional[str] = Field(None, description="LLM request or parse failure")
+    # Provenance of related_asns for notes/aka relationships: what the LLM
+    # reported (after validation) and what only the regex found. None when
+    # unknown (WHOIS relationships, relationships from older runs)
+    llm_asns: Optional[List[int]] = Field(
+        None, description="Related ASNs reported by the LLM"
+    )
+    regex_only_asns: Optional[List[int]] = Field(
+        None, description="Related ASNs found only by the regex"
+    )
 
     @validator("related_asns")
     def validate_related_asns(cls, v, values):
@@ -98,6 +107,9 @@ class FaviconAnalysis(BaseModel):
     is_hosting: bool = Field(False, description="Is hosting provider")
     confidence: float = Field(0.0, ge=0.0, le=1.0, description="Analysis confidence")
     llm_response: Optional[str] = Field(None, description="Raw LLM response")
+    same_organization: bool = Field(
+        False, description="The answer says the websites are one organization"
+    )
 
     class Config:
         """Pydantic config."""

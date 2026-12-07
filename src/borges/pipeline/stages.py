@@ -1,5 +1,6 @@
 """Pipeline stages for AS network analysis."""
 
+import hashlib
 import json
 import glob
 import pickle
@@ -917,46 +918,18 @@ class FaviconAnalysisStage(PipelineStage):
                         f"{time.time() - step_started:.0f} s"
                     )
 
-                    # Apply the keyword check to the answers in the original order
+                    # Keep the groups whose answer accepts them, in the original
+                    # order (FaviconAnalyzer parses the VERDICT line)
                     for (favicon_hash, asn_list, domains, _), favicon_analysis in zip(
                         pending, favicon_analyses
                     ):
-                        # Parse LLM response
-                        if favicon_analysis and favicon_analysis.llm_response:
-                            response_lower = favicon_analysis.llm_response.lower()
-                            same_org_indicators = [
-                                "same organization",
-                                "same company",
-                                "same brand",
-                                "belong to",
-                                "claro",
-                                "telmex",
-                                "related",
-                                "subsidiary",
-                            ]
+                        if favicon_analysis and favicon_analysis.same_organization:
+                            llm_organizational_matches += 1
+                            asns = [item["asn"] for item in asn_list]
 
-                            if any(
-                                indicator in response_lower
-                                for indicator in same_org_indicators
-                            ):
-                                llm_organizational_matches += 1
-                                asns = [item["asn"] for item in asn_list]
-
-                                # Create NetworkGroup with complete traceability
-                                favicon_hash_to_asns[favicon_hash] = asns
-                                favicon_hash_to_urls[favicon_hash] = domains
-
-                                # logger.warning(f"FORENSIC: ✅ LLM confirmed organizational match for favicon {favicon_hash[:8]}")
-                                # logger.warning(f"FORENSIC: → ASNs: {asns}")
-                                # logger.warning(f"FORENSIC: → Domains: {domains}")
-                                # logger.warning(f"FORENSIC: → Mappings: {[(item['asn'], item['original_url'], item['final_url']) for item in asn_list]}")
-
-                            else:
-                                # logger.debug(f"FORENSIC: ❌ LLM determined domains are NOT from same organization for favicon {favicon_hash[:8]}")
-                                pass
-                        else:
-                            # logger.warning(f"FORENSIC: No LLM response for favicon analysis of hash {favicon_hash[:8]}")
-                            pass
+                            # Create NetworkGroup with complete traceability
+                            favicon_hash_to_asns[favicon_hash] = asns
+                            favicon_hash_to_urls[favicon_hash] = domains
 
                     # # FORENSIC: Log final statistics
                     # logger.warning(f"FORENSIC: LLM favicon analysis complete:")
@@ -1217,7 +1190,9 @@ class NetworkGroupConsolidationStage(PipelineStage):
 
                 # Create NetworkGroup
                 group = NetworkGroup(
-                    group_id=f"website_{hash(website)}",
+                    # Same id in every run (hash() of a str is salted per process)
+                    group_id="website_"
+                    + hashlib.sha256(website.encode()).hexdigest()[:16],
                     group_type="website",
                     asns=asn_list,
                     common_attribute=website,

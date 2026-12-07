@@ -149,6 +149,7 @@ The main settings in `config.yaml`:
 | `scraping.*.delay_between_requests` | `0` s | Minimum spacing between request starts, across all workers |
 | `scraping.*.failure_cache_max_age_days` | `7` | How long failed lookups are remembered (see below) |
 | `peeringdb_asn_exclusions`, blocklists | see file | Known false organizational bridges |
+| `processing.shared_asns` | `[112]` | Anycast-service ASNs (AS112) never read as siblings from notes; IANA special-purpose ASNs are always ignored |
 | `processing.merge_guard.enabled` | `false` | Guard against false merges (brand check, bridge guard); see [evaluation](merge-guard-evaluation.md) |
 
 Both scrapers remember failures: a website that could not be reached, or a favicon that

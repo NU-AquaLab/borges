@@ -106,13 +106,16 @@ limit. With thinking off, a 40-row test took 0.87 seconds per row with no errors
 
 ## Favicons
 
-**The vision answer rarely removes a group.** `FaviconAnalysisStage` keeps a favicon
-group if the answer contains any of a list of phrases, including "same organization"
-and "belong to". An answer such as "REJECT — NOT THE SAME ORGANIZATION" therefore
-keeps the group. In this run, 1,904 of 1,915 cached vision answers pass the check, and
-about 1,250 of those also contain rejection language (keyword count, approximate). In
-the published artifacts, 99.6% of the 479 stored favicon analyses pass the same check.
-This is existing behavior, not specific to Qwen3.
+**The vision answer rarely removed a group.** Up to Borges 1.3.0, `FaviconAnalysisStage`
+kept a favicon group if the answer contained any of a list of phrases, including "same
+organization" and "belong to". An answer such as "REJECT — NOT THE SAME ORGANIZATION"
+therefore kept the group. In this run, 1,904 of 1,915 cached vision answers pass that
+check, and about 1,250 of those also contain rejection language (keyword count,
+approximate). In the published artifacts, 99.6% of the 479 stored favicon analyses pass
+the same check. This was not specific to Qwen3. The prompt now asks for a final
+`VERDICT: SAME` or `VERDICT: DIFFERENT` line and only `VERDICT: SAME` keeps the group;
+answers without that line, like these cached ones, are read with a negation-aware rule
+that accepts 843 of the 1,915 (see `CHANGELOG.md`).
 
 **Favicon hashes changed.** Only 532 of the 1,663 `favicon_match` hashes in the published
 artifacts are also in this run. Website changes are the likely cause, but this run cannot

@@ -9,6 +9,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -45,9 +46,11 @@ def default_answer(prompt: str):
         return None
     if "FAVICON" in prompt:
         return "Claro telecom"
-    if "AS64500" in prompt:
+    # AS64500 is in scripts/check_llm_backend.py's rows (documentation ASNs,
+    # which the extraction itself rejects); AS1500 in the rows below
+    if "AS1500" in prompt or "AS64500" in prompt:
         # 99999 is not in the text: the validator must drop it
-        return '<think>sibling?</think>{"ASs": [64500, 99999]}'
+        return '<think>sibling?</think>{"ASs": [1500, 99999]}'
     return '{"ASs": []}'
 
 
@@ -199,7 +202,7 @@ class TestLLMClient:
         )
         client = create_llm_client()
         response = client.invoke(
-            [{"role": "user", "content": "AS64500"}],
+            [{"role": "user", "content": "AS1500"}],
             response_format=AS_LIST_RESPONSE_FORMAT,
         )
         body = server.requests[-1]
@@ -208,7 +211,7 @@ class TestLLMClient:
         assert body.get("max_tokens", body.get("max_completion_tokens")) == 64
         assert body["chat_template_kwargs"] == {"enable_thinking": False}
         assert body["response_format"]["json_schema"]["name"] == "as_list"
-        assert response.content == '{"ASs": [64500, 99999]}'
+        assert response.content == '{"ASs": [1500, 99999]}'
 
     def test_max_tokens_default_field(self, use_llm, server):
         use_llm(max_tokens=64)
@@ -281,7 +284,7 @@ class TestLLMClient:
 
     def test_cache(self, use_llm, server, tmp_path):
         use_llm(cache_dir=str(tmp_path / "cache"))
-        messages = [{"role": "user", "content": "AS64500"}]
+        messages = [{"role": "user", "content": "AS1500"}]
         first = create_llm_client().invoke(messages)
         client = create_llm_client()
         second = client.invoke(messages)
@@ -291,7 +294,7 @@ class TestLLMClient:
 
     def test_batch_keeps_order_and_errors(self, use_llm, server):
         use_llm(max_concurrency=4)
-        prompts = ["AS64500", "BROKEN", "nothing"] * 5
+        prompts = ["AS1500", "BROKEN", "nothing"] * 5
         responses = create_llm_client().batch_invoke(
             [[{"role": "user", "content": p}] for p in prompts],
             return_exceptions=True,
@@ -300,17 +303,17 @@ class TestLLMClient:
         for prompt, response in zip(prompts, responses):
             if prompt == "BROKEN":
                 assert isinstance(response, Exception)
-            elif prompt == "AS64500":
-                assert response.content == '{"ASs": [64500, 99999]}'
+            elif prompt == "AS1500":
+                assert response.content == '{"ASs": [1500, 99999]}'
             else:
                 assert response.content == '{"ASs": []}'
 
 
 PEERINGDB = pd.DataFrame(
     [
-        {"asn": 64496, "notes": "We also operate AS64500", "aka": None},
-        {"asn": 64497, "notes": "BROKEN AS64501", "aka": None},
-        {"asn": 64498, "notes": "Upstream: AS64502", "aka": None},
+        {"asn": 64496, "notes": "We also operate AS1500", "aka": None},
+        {"asn": 64497, "notes": "BROKEN AS1501", "aka": None},
+        {"asn": 64498, "notes": "Upstream: AS1502", "aka": None},
         {"asn": 64499, "notes": "No numbers here", "aka": None},
     ]
 )
@@ -324,8 +327,8 @@ class TestAnalyzers:
         relationships = analyzer.analyze_dataframe(PEERINGDB)
 
         by_asn = {r.source_asn: r.related_asns for r in relationships}
-        # 99999 was hallucinated; 64501 failed; 64502 comes from the regex
-        assert by_asn == {64496: [64500], 64498: [64502]}
+        # 99999 was hallucinated; 1501 failed; 1502 comes from the regex
+        assert by_asn == {64496: [1500], 64498: [1502]}
         # rows without an ASN reference never reach the LLM
         assert len(server.requests) == 3
         assert all("response_format" in body for body in server.requests)
@@ -333,7 +336,7 @@ class TestAnalyzers:
     def test_failed_answer_keeps_error(self, use_llm):
         use_llm()
         relationships = ASRelationshipAnalyzer().analyze_rows(
-            [(64497, "BROKEN AS64501", None)]
+            [(64497, "BROKEN AS1501", None)]
         )
         assert relationships[0].related_asns == []
         assert relationships[0].error
@@ -386,19 +389,92 @@ class TestAnswerShapes:
         with pytest.raises(ValueError):
             answer_asns(answer)
 
-    @pytest.mark.parametrize("reply", ["[64500, 64501]", "null", '{"ASs": null}'])
+    @pytest.mark.parametrize("reply", ["[1500, 1501]", "null", '{"ASs": null}'])
     def test_analyzer_accepts_every_shape(self, use_llm, reply):
         fake = FakeServer(lambda prompt: reply)
         try:
             use_llm(base_url=fake.url)
             relationship = ASRelationshipAnalyzer().analyze_as(
-                64496, "Transit from AS64500 and AS64501.", ""
+                64496, "Transit from AS1500 and AS1501.", ""
             )
         finally:
             fake.close()
         assert relationship.error is None
         # the regex adds the ASNs in the text whatever the model said
-        assert sorted(relationship.related_asns) == [64500, 64501]
+        assert sorted(relationship.related_asns) == [1500, 1501]
+        # ... and the relationship records which ones the model reported
+        model_said = [1500, 1501] if reply.startswith("[") else []
+        assert relationship.llm_asns == model_said
+        assert relationship.regex_only_asns == sorted({1500, 1501} - set(model_said))
+
+
+# Verbatim excerpts of PeeringDB notes from the 2025-09-29 run, the model's
+# answer, and the expected ASNs of the llm_detected and regex_detected groups
+NOTES_PROVENANCE = [
+    (
+        216444,
+        "Peering with:\nDatacamp Limited AS60068;\nLumen technologies inc. AS3356.",
+        [],
+        [],
+        [3356, 60068],
+    ),
+    (
+        141676,
+        "currently receives full BGP table from:\n\n- PLDT (AS9299)\n"
+        "- Infinivan (AS135607)",
+        [],
+        [],
+        [9299, 135607],
+    ),
+    (
+        4589,
+        "acquired by GTT Communications and is no longer directly peering.  "
+        "Please visit the GTT / AS3257 PeeringDB entry",
+        [3257],
+        [3257],
+        [],
+    ),
+    (
+        3320,
+        "Related networks:\n- AS48951 TSI-IAS (T-Systems)\n"
+        "- AS5483 Magyar Telekom\n- AS5391 Croatian Telecom",
+        [48951],
+        [48951],
+        [5391, 5483],
+    ),
+    (
+        211764,
+        "- **(211764:1:0) (0:PEER-AS1) (0:PEER-AS2):** The route servers "
+        "redistribute your prefixes to all (other) peers except PEER-AS1&AS2",
+        [],
+        [],
+        [],
+    ),
+]
+
+
+@pytest.mark.parametrize("source, notes, answer, llm, regex_only", NOTES_PROVENANCE)
+def test_regex_matches_are_kept_apart_from_the_llm_answer(
+    use_llm, source, notes, answer, llm, regex_only
+):
+    """F2: the regex no longer turns an upstream list into LLM-detected siblings."""
+    use_llm()
+    relationship = ASRelationshipAnalyzer()._relationship_from_response(
+        source, notes, "", SimpleNamespace(content=json.dumps({"ASs": answer}))
+    )
+    assert relationship.llm_asns == llm
+    assert relationship.regex_only_asns == regex_only
+    assert sorted(relationship.related_asns) == sorted(llm + regex_only)
+
+    network = ASNetwork()
+    network.add_relationship(relationship)
+    groups = {g.group_type: g.asns for g in network.network_groups}
+    expected = {}
+    if llm:
+        expected["llm_detected"] = sorted([source] + llm)
+    if regex_only:
+        expected["regex_detected"] = sorted([source] + regex_only)
+    assert groups == expected
 
 
 def workers_ai_error(code: int, message: str):
@@ -647,7 +723,7 @@ class TestQuotaExhausted:
         with pytest.raises(LLMQuotaExceeded):
             ASRelationshipAnalyzer().analyze_rows(rows)
         with pytest.raises(LLMQuotaExceeded):
-            ASRelationshipAnalyzer().analyze_as(64496, "AS64500", None)
+            ASRelationshipAnalyzer().analyze_as(64496, "AS1500", None)
 
     def test_pipeline_stops_without_checkpoint(self, use_llm, quota_server, tmp_path):
         use_llm()
@@ -795,7 +871,7 @@ class TestModelUnavailable:
         answering(GONE)
         use_llm()
         with pytest.raises(LLMModelUnavailable):
-            ASRelationshipAnalyzer().analyze_as(64496, "AS64500", None)
+            ASRelationshipAnalyzer().analyze_as(64496, "AS1500", None)
         with pytest.raises(LLMModelUnavailable):
             FaviconAnalyzer().analyze_favicon(b"\x89PNG", ["https://example.com"])
 
@@ -817,7 +893,7 @@ class TestCostEstimate:
     def _cost(self, use_llm, **llm):
         use_llm(**llm)
         analyzer = ASRelationshipAnalyzer()
-        analyzer.analyze_as(64496, "Transit from AS64500.", "")
+        analyzer.analyze_as(64496, "Transit from AS1500.", "")
         return analyzer.get_api_usage().estimated_cost_usd
 
     def test_paper_model_price_is_known(self, use_llm):

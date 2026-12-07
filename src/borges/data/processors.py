@@ -146,24 +146,35 @@ class ASNProcessor:
             source_asn: Source ASN to exclude
 
         Returns:
-            List of detected ASNs
+            List of detected ASNs, without special-purpose and shared-service
+            ASNs (see is_special_purpose_asn)
         """
         import re
-        from ..analyzers.number_validator import is_bgp_community_pattern
+        from ..analyzers.number_validator import (
+            is_bgp_community_pattern,
+            is_special_purpose_asn,
+            mask_placeholders,
+        )
 
-        # Pre-filter: Remove PEER-AS patterns to prevent extracting numbers from placeholders
-        cleaned_text = re.sub(r"PEER-AS\d+", "PEER-ASX", text, flags=re.IGNORECASE)
+        # Pre-filter: mask PEER-AS placeholders so their numbers are not extracted
+        cleaned_text = mask_placeholders(text)
 
         # Pattern to match AS numbers
         pattern = r"\bAS(\d+)\b"
         matches = re.findall(pattern, cleaned_text, re.IGNORECASE)
+
+        shared_asns = set(get_config().processing.shared_asns)
 
         # Convert to integers and filter
         asns = []
         for match in matches:
             try:
                 asn = int(match)
-                if asn != source_asn and 1 <= asn <= 4294967295:  # Valid ASN range
+                if (
+                    asn != source_asn
+                    and 1 <= asn <= 4294967295  # Valid ASN range
+                    and not is_special_purpose_asn(asn, shared_asns)
+                ):
                     # Check if this ASN is not part of a BGP community pattern
                     if not is_bgp_community_pattern(text, match):
                         asns.append(asn)

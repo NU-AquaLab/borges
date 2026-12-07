@@ -46,6 +46,61 @@ class TestASNetwork:
 
         assert len(network.as_relationships) == 1
         assert network.as_relationships[0] == relationship
+        # No provenance (relationships of older runs): one group, as before
+        [(group_type, asns)] = [(g.group_type, g.asns) for g in network.network_groups]
+        assert group_type == "llm_detected"
+        assert asns == [11111, 12345, 67890]
+
+    def test_whois_relationship_is_a_sibling_group(self):
+        network = ASNetwork()
+        network.add_relationship(
+            ASRelationship(
+                source_asn=100,
+                related_asns=[200],
+                relationship_type="sibling_as",
+                confidence=1.0,
+                detected_by="whois_analysis",
+            )
+        )
+        [group] = network.network_groups
+        assert group.group_type == "sibling_as"
+        assert group.asns == [100, 200]
+
+    def test_llm_and_regex_groups_are_kept_apart(self):
+        network = ASNetwork()
+        network.add_relationship(
+            ASRelationship(
+                source_asn=3320,
+                related_asns=[48951, 5483, 5391],
+                relationship_type="organization_related",
+                confidence=0.9,
+                detected_by="llm_analysis",
+                llm_asns=[48951],
+                regex_only_asns=[5391, 5483],
+            )
+        )
+        groups = {g.group_type: g.asns for g in network.network_groups}
+        assert groups == {
+            "llm_detected": [3320, 48951],
+            "regex_detected": [3320, 5391, 5483],
+        }
+
+    def test_regex_only_relationship_has_no_llm_group(self):
+        network = ASNetwork()
+        network.add_relationship(
+            ASRelationship(
+                source_asn=216444,
+                related_asns=[60068, 3356],
+                relationship_type="organization_related",
+                confidence=0.6,
+                detected_by="llm_analysis",
+                llm_asns=[],
+                regex_only_asns=[3356, 60068],
+            )
+        )
+        assert [(g.group_type, g.asns) for g in network.network_groups] == [
+            ("regex_detected", [3356, 60068, 216444])
+        ]
 
     def test_get_related_asns(self):
         """Test getting related ASNs."""
