@@ -85,6 +85,19 @@ def find_input_file(config_path: str, input_dir: Path) -> Optional[Path]:
     return None
 
 
+def _url_to_asn(df: pd.DataFrame) -> Dict[Any, List[Any]]:
+    """ASNs of each website in ``df`` (PeeringDB frame), in row order."""
+    url_to_asn: Dict[Any, List[Any]] = {}
+    for url, url_ok, asn in zip(
+        df["website"].tolist(), df["website"].notna().tolist(), df["asn"].tolist()
+    ):
+        if url_ok:
+            if url not in url_to_asn:
+                url_to_asn[url] = []
+            url_to_asn[url].append(asn)
+    return url_to_asn
+
+
 def _same_file(a: Optional[Path], b: Path) -> bool:
     """Whether ``a`` and ``b`` name the same existing file."""
     try:
@@ -431,15 +444,7 @@ class RedirectAnalysisStage(PipelineStage):
                 # Create URL to ASN mapping
                 url_to_asn = {}
                 if "asn" in df.columns and "website" in df.columns:
-                    for url, url_ok, asn in zip(
-                        df["website"].tolist(),
-                        df["website"].notna().tolist(),
-                        df["asn"].tolist(),
-                    ):
-                        if url_ok:
-                            if url not in url_to_asn:
-                                url_to_asn[url] = []
-                            url_to_asn[url].append(asn)
+                    url_to_asn = _url_to_asn(df)
                 else:
                     logger.warning(
                         f"Required columns missing from dataframe. Available columns: {list(df.columns) if df is not None else 'None'}"
