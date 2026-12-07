@@ -156,7 +156,6 @@ class ASNProcessor:
             mask_placeholders,
         )
 
-        # Pre-filter: mask PEER-AS placeholders so their numbers are not extracted
         cleaned_text = mask_placeholders(text)
 
         # Pattern to match AS numbers
@@ -172,7 +171,7 @@ class ASNProcessor:
                 asn = int(match)
                 if (
                     asn != source_asn
-                    and 1 <= asn <= 4294967295  # Valid ASN range
+                    and 1 <= asn <= 4294967295
                     and not is_special_purpose_asn(asn, shared_asns)
                 ):
                     # Check if this ASN is not part of a BGP community pattern

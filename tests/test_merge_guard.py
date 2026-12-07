@@ -373,12 +373,6 @@ def test_llm_and_regex_groups_do_not_corroborate_each_other():
     assert blocked == {"llm_relationship_7", "regex_relationship_7"}
 
 
-# ---- Pinned output -------------------------------------------------------
-# The consolidated output of a small network that exercises every path of the
-# consolidator (base organizations, multi-source agreement, transitive merges,
-# new analysis organizations, the ASN blocklist, deduplication, the PeeringDB
-# pass and every merge guard rule). Performance work must keep it unchanged.
-
 PINNED_GROUPS = [
     *GROUPS,
     group("site_claro", "website", [1, 2], "claro.com"),
@@ -405,7 +399,6 @@ def _pinned_network():
         net.organizations[org_id] = Organization(
             org_id=org_id, name=f"ASN-{org_id}", asns=sorted(asns)
         )
-    # Same ASNs as ORG-GOLF: removed by deduplication
     net.organizations["ORG-GOLF-DUP"] = Organization(
         org_id="ORG-GOLF-DUP", name="Golf Duplicate", asns=[41]
     )
@@ -465,9 +458,6 @@ def _canonical(groups, review):
     )
 
 
-# Recorded from the consolidator as of the consolidator fixes (F1-F6). It pins
-# current behavior, quirks included: with the guard off the large group counts
-# 17 websites for 14 ASNs because merges append duplicate asn_details.
 PINNED = {
     False: (
         [
@@ -755,7 +745,6 @@ def test_stage_consolidates_once(enabled, tmp_path, monkeypatch):
     assert stage.run(context).status == "success"
     assert len(calls) == 1
 
-    # Same DataFrames as two separate calls, as the stage used to make them
     fresh = NetworkGroupConsolidator(net, blocklist={14}, merge_guard=guard)
     pd.testing.assert_frame_equal(
         context["consolidated_groups_summary"], fresh.create_summary_dataframe()
