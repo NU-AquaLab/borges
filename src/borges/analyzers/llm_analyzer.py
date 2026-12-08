@@ -19,6 +19,7 @@ from ..data.processors import ASNProcessor
 from ..models import APIUsageStats, ASRelationship, FaviconAnalysis, NetworkGroup
 from ..utils import get_logger
 from ..utils.llm_client import LLMStopError
+from .notes_context import TransitVocabulary, transit_only_asns
 from .number_validator import validate_llm_output
 
 logger = get_logger(__name__)
@@ -83,6 +84,14 @@ class ASRelationshipAnalyzer:
         self.config = config.api.llm
         self.prompt_template = config.processing.prompts.get("as_detection")
         self.asn_blocklist = set(config.processing.asn_blocklist)
+        transit_context = config.processing.notes_transit_context
+        self.transit_vocabulary = (
+            TransitVocabulary.from_patterns(
+                transit_context.phrases, transit_context.header_phrases
+            )
+            if transit_context.enabled
+            else None
+        )
 
         # Initialize LLM with rate limiting
         from ..utils.llm_client import create_llm_client
@@ -176,7 +185,9 @@ class ASRelationshipAnalyzer:
         """Parse and validate the LLM answer, and add the regex matches.
 
         ``related_asns`` is the union of both; ``llm_asns`` and
-        ``regex_only_asns`` say where each ASN came from.
+        ``regex_only_asns`` say where each ASN came from. Regex-only ASNs that the
+        notes name only as transit providers or peers are left out
+        (``processing.notes_transit_context``).
 
         Raises:
             OutputParserException: If the answer is not valid JSON
@@ -215,7 +226,10 @@ class ASRelationshipAnalyzer:
 
         from_llm = set(validated_llm_asns)
         llm_asns = sorted(a for a in all_asns if a in from_llm)
-        regex_only_asns = sorted(a for a in all_asns if a not in from_llm)
+        regex_only_asns = self._outside_transit_context(
+            [a for a in all_asns if a not in from_llm], notes, aka
+        )
+        all_asns = llm_asns + regex_only_asns
 
         # Calculate dynamic confidence score
         confidence = self._calculate_confidence(
@@ -232,6 +246,18 @@ class ASRelationshipAnalyzer:
             llm_asns=llm_asns,
             regex_only_asns=regex_only_asns,
         )
+
+    def _outside_transit_context(
+        self, asns: List[int], notes: str, aka: str
+    ) -> List[int]:
+        """Sorted ``asns`` minus those named only as transit providers or peers.
+
+        See ``processing.notes_transit_context`` and ``analyzers.notes_context``.
+        """
+        if self.transit_vocabulary is None:
+            return sorted(asns)
+        transit_only = transit_only_asns([notes, aka], self.transit_vocabulary)
+        return sorted(a for a in asns if a not in transit_only)
 
     def analyze_dataframe(self, df: pd.DataFrame) -> List[ASRelationship]:
         """Analyze AS relationships from a DataFrame.

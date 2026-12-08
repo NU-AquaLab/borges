@@ -153,6 +153,35 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   AS34927 or AS58299", IT Prosteer's and AS203020's upstreams. Blocked and true (lost):
   AS8404 and AS6830 (both Liberty Global, "part of AS-AORTA"), AS29551 and AS31025
   (aixit, part of IAG); AS4770 and AS55736 is unverified.
+- Regex-only notes ASNs are dropped when the notes name them only as transit providers
+  or peers. New setting `processing.notes_transit_context` (on by default): an ASN that
+  the regex finds in `notes`/`aka` and the LLM does not report is left out when every
+  `AS<n>` mention of it is in a sentence with a transit phrase ("upstream(s)" but not
+  "upstream for", "transit provider", "transit from", "receives/donates IP transit",
+  "full BGP table", RPSL `import:`/`export:` lines), or in a list under a header line
+  with such a phrase or "peering with" ("Peering with:", "Please see our upstreams'
+  PeeringDB pages:"). Phrases are regular expressions in `config.yaml`; no ASN is
+  listed. ASNs the LLM reports are never dropped. Bare "transit", "peering via" and
+  "peer with" are not phrases: notes of true siblings use them ("AS9156 is the transit
+  AS", "Peerings via AS16265", "Please peer with AS34854 instead"). Offline replay of
+  the preserved 2025-09-29 run, merge guard off: 27 regex-only pairs in 13 of the 190
+  regex-only relationships are dropped, 12 relationships become empty; 25 pairs cross
+  WHOIS organizations and, read one by one, none is a sibling (Quad9's upstreams, QIX's
+  transit donor Beanfield, PLDT and Infinivan as St. Joseph Cable's full-table
+  providers, IT Prosteer's "upstream ISPs", Netia as SARNET's transit provider,
+  HostRoyale's "Global Partner Upstream", RPSL `export: to AS…` lines of five Brazilian
+  ISPs). The other 2 (Vocus, WIIT: "our upstream AS24961") are in the source's own
+  WHOIS organization and change no group. Groups go from 93,604 to 93,628; groups
+  spanning 10 or more WHOIS organizations from 32 to 31, 20 or more from 6 to 5.
+  Examples: "Netnod AB" (61 ASNs, 21 organizations: Netnod, PCH, Quad9, RIPE NCC,
+  i3D, EdgeUno, Beanfield, KanREN, ...) becomes "Netnod AB" 30 / 8, Beanfield 11,
+  i3D.net 7, EdgeUno 5, Quad9 3; "BBIX, Inc" (56 / 12) becomes PLDT 29, BBIX 26 and
+  St. Joseph Cable 1; "EDGOO NETWORKS" (15) becomes EDGOO 8 and HostRoyale 7. Unchanged:
+  the F-root nodes with ISC AS3557 ("This ASN is used for peering with you" is another
+  sentence), GTT AS3257, Deutsche Telekom AS3320, DigitalOcean AS14061. Still merged:
+  QIX's "provide connectivity to PCH AS42/AS3856, Netnod I-ROOT AS8674, RIPE K-ROOT
+  AS25152" and iFog's "infrastructure from either AS34927 or AS58299" (no transit
+  phrase), and the RPSL lines of Xfiber and WIMAXNET, whose ASNs the LLM reported.
 - The favicon stage reads the vision model's verdict instead of looking for phrases.
   It kept a favicon group whenever the answer contained "same organization", "related",
   "belong to", "claro", "telmex" or similar, so "REJECT — NOT THE SAME ORGANIZATION"
