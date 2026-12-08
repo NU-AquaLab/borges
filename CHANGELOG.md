@@ -21,6 +21,9 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
 
 ### Changed
 
+- Documentation: new page `docs/consolidation-investigation.md` records the audit of
+  false merges in consolidation: the Orange chain, the root causes, what was changed,
+  what was tried and rejected, and what is still open.
 - OpenAI shuts down `gpt-4o-mini`, the paper's model, on 14 January 2027. The README
   and documentation say so and explain how to choose another model. The default model
   is still `gpt-4o-mini`.
