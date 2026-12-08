@@ -182,7 +182,7 @@ The main settings in `config.yaml`:
 | `peeringdb_asn_exclusions`, blocklists | see file | Known false organizational bridges |
 | `processing.shared_asns` | `[112]` | Anycast-service ASNs (AS112) never read as siblings from notes; IANA special-purpose ASNs are always ignored |
 | `processing.notes_transit_context.enabled` | `true` | Drop ASNs that only the regex finds in notes when every mention is about transit or peering ("Peering with:", "our upstreams", "transit provider", RPSL `import:`/`export:`); phrases in `config.yaml` |
-| `processing.merge_guard.enabled` | `false` | Guard against false merges (brand check, bridge guard); see [evaluation](docs/merge-guard-evaluation.md) |
+| `processing.merge_guard.enabled` | `true` | Guard against false merges (brand check, bridge guard); `false` reproduces the published 2025-09-29 mappings; see [evaluation](docs/merge-guard-evaluation.md) |
 
 ## 🔬 Methodology (brief)
 
@@ -210,7 +210,7 @@ Results on the July 2024 PeeringDB and AS2Org snapshots:
 - **PeeringDB coverage is partial.** Registration is voluntary, and entries can be incomplete or outdated. For example, some Microsoft ASNs are missing.
 - **Errors in the input propagate.** If a PeeringDB record lists the wrong sibling, Borges faithfully extracts the wrong sibling (e.g. AS10026 listing AS2706).
 - **Layered ownership is out of scope.** Groups spanning separate brands and regions are not linked, such as América Móvil's Claro and A1.
-- **False merges through weak signals.** One favicon or website shared by unrelated networks can chain them into one group. The optional [merge guard](docs/merge-guard-evaluation.md) prevents most of these. It is off by default until its results are reviewed.
+- **False merges through weak signals.** One favicon or website shared by unrelated networks can chain them into one group. The [merge guard](docs/merge-guard-evaluation.md), on by default, prevents most of these. It can also split true siblings that only one PeeringDB note links (for example Deutsche Telekom and Hrvatski Telekom).
 - **Known false bridges** are handled by configuration:
   - AS4004 appears under Orange in PeeringDB but under Sprint in WHOIS. It is listed in `peeringdb_asn_exclusions`.
   - Shared PeeringDB listings and default favicons can wrongly join small networks to large operators. They are covered by blocklists in `config.yaml`.

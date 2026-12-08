@@ -77,9 +77,34 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   `peeringdb_asn_exclusions` and the blocklists apply to them) and drops the notes
   groups of ASNs in `asn_blocklist`. Before, stored groups were replayed as they were,
   which made new exclusions look ineffective on old runs.
+- `scripts/evaluate_merge_guard.py` gives stored notes groups their source ASN (from the
+  group id), which `merge_guard.trim_to_source` needs, so replays match a new run.
 
 ### Changed (results)
 
+- The merge guard (`processing.merge_guard`) is now **on by default**. Set
+  `enabled: false` to reproduce the published 2025-09-29 mappings. New setting
+  `merge_guard.trim_to_source` (on): when the large-organization rule stops a notes
+  relationship and the note's own network is in one of the large organizations, the
+  other large organizations are left out and the rest of the relationship still merges,
+  instead of the whole relationship being dropped. Offline replay of the preserved
+  2025-09-29 run with the current notes rules: groups go from 93,628 to 94,058; groups
+  spanning 20 or more WHOIS organizations from 5 (216 ASNs) to 0, 10 or more from 31
+  (1,004 ASNs) to 12 (318 ASNs). The five largest-span groups are favicon groups of
+  unrelated websites and fall apart: "Deepnet" (34 ASNs, 31 organizations), "Ydio LLC"
+  (36 / 25), "United SA" (100 / 23), "Tim Kevin" (25 / 22), "ROS Telecom" (21 / 20).
+  Of 369 cross-organization pairs named in PeeringDB notes and labeled by hand, the
+  non-sibling pairs grouped together go from 40 to 31 and 8 of the 275 sibling pairs
+  end up apart (17 without `trim_to_source`). Kept by trimming: Deutsche Telekom
+  (AS3320) with T-Systems, T-Mobile CZ, Slovak Telekom, OTE, T-Mobile Austria and
+  Poland, Open Telekom Cloud (39 ASNs); Telekom Slovenije, which AS3320's note also
+  lists, joins as it does without the guard. Still apart: Deutsche Telekom from
+  Hrvatski Telekom and Magyar Telekom, Astound from Wave, Interoute/GTT from Griffin and
+  Vtesse, Internetworking Atlantic from AS29988 (each one note joining two organizations
+  of 10 or more ASNs), and AS8404/AS6830 (Liberty Global) and aixit/IAG (regex-only
+  ASNs between organizations of 2 or more ASNs). In the 2025-08-05 and 2025-08-07
+  replays without hand fixes, Level3 and Orange stay apart. See
+  `docs/merge-guard-evaluation.md`.
 - The scraper timeout is split into connect and read. New setting
   `scraping.{html,favicon}.connect_timeout`, default `10` s; `timeout` (read) stays
   `30` s. A website that does not accept a connection within 10 s is now recorded as

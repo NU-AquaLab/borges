@@ -116,7 +116,7 @@ class NetworkGroupConsolidator:
             )
         if isinstance(merge_guard, dict):
             merge_guard = MergeGuardConfig.model_validate(merge_guard)
-        self.merge_guard = merge_guard or MergeGuardConfig()
+        self.merge_guard = merge_guard or MergeGuardConfig(enabled=False)
         # One record per analysis group the guard split, rejected or blocked
         self.merge_guard_review: List[Dict] = []
         self._corroboration: Dict[str, "_UnionFind"] = {}
@@ -481,7 +481,7 @@ class NetworkGroupConsolidator:
         groups: List[NetworkGroup],
         overlapping_orgs: List[Tuple[str, Dict, Set[int]]],
         org_asn_cache: Dict[str, Set[int]],
-    ) -> bool:
+    ) -> Optional[Tuple[str, bool, List[Tuple[str, Set[int]]]]]:
         """Whether a single signal would join organizations it should not.
 
         Two thresholds, both requiring a second signal type to connect the
@@ -494,12 +494,18 @@ class NetworkGroupConsolidator:
 
         Identical ASN sets reported by two different signal types count as
         that second signal.
+
+        Returns:
+            None when the merge is allowed, otherwise the signal type, whether
+            the weak-signal rule (rather than the large-organization rule)
+            applies, and the organizations above the threshold with their
+            overlap with the group.
         """
         if not self.merge_guard.enabled:
-            return False
+            return None
         types = {g.group_type for g in groups}
         if len({_signal_family(t) for t in types}) > 1:
-            return False
+            return None
         signal = "llm_detected" if "llm_detected" in types else next(iter(types))
         unverified_weak = signal in self.merge_guard.weak_signals and not any(
             g.metadata.get("brand_verified") for g in groups
@@ -509,34 +515,81 @@ class NetworkGroupConsolidator:
         elif signal in self.merge_guard.large_org_signals:
             threshold = self.merge_guard.large_org_size
         else:
-            return False
+            return None
         joined = [
             (org_id, overlap)
             for org_id, _, overlap in overlapping_orgs
             if len(org_asn_cache.get(org_id, ())) >= threshold
         ]
         if len(joined) < 2:
-            return False
+            return None
         uf = self._corroboration.get(signal)
         roots = {uf.find(min(overlap)) for _, overlap in joined} if uf else set()
         if len(roots) == 1:
-            return False
-        reason = (
-            "single unverified signal joining established organizations"
-            if unverified_weak
-            else "single signal joining large organizations"
-        )
+            return None
+        return signal, unverified_weak, joined
+
+    def _trim_to_source(
+        self,
+        groups: List[NetworkGroup],
+        signal: str,
+        joined: List[Tuple[str, Set[int]]],
+    ) -> Optional[Tuple[List[NetworkGroup], Set[int]]]:
+        """Keep the part of a notes group that its source may join on its own.
+
+        The large-organization rule stops notes that name two large
+        organizations, because small networks list their large providers.
+        When the source ASN itself belongs to one of those large organizations
+        (Deutsche Telekom listing its subsidiaries), the group is trimmed
+        instead of discarded: the other large organizations are left out
+        (unless corroborated with the source's) and the rest still joins the
+        source's organization, exactly as a group without them would. Groups
+        whose source is in a small organization, or without a single source
+        ASN, are not trimmed.
+
+        Returns:
+            The trimmed groups and the ASNs left out, or None when nothing
+            besides the source would be left.
+        """
+        if not self.merge_guard.trim_to_source:
+            return None
+        sources = {g.metadata.get("source_asn") for g in groups}
+        if len(sources) != 1 or None in sources:
+            return None
+        (source,) = sources
+        if not any(source in overlap for _, overlap in joined):
+            return None
+        uf = self._corroboration.get(signal) or _UnionFind()
+        anchors = {uf.find(source)} | {
+            uf.find(min(overlap)) for _, overlap in joined if source in overlap
+        }
+        dropped = [
+            (org_id, overlap)
+            for org_id, overlap in joined
+            if source not in overlap and uf.find(min(overlap)) not in anchors
+        ]
+        dropped_asns = set().union(*(overlap for _, overlap in dropped))
+        asns = [
+            a
+            for a in self._filter_blocked_asns(self._safe_flatten_asns(groups[0].asns))
+            if a not in dropped_asns
+        ]
+        if source not in asns or len(asns) < 2:
+            return None
+        trimmed = [
+            g.model_copy(update={"asns": [a for a in g.asns if a not in dropped_asns]})
+            for g in groups
+        ]
         for group in groups:
             self._review(
                 group,
-                "blocked_bridge",
-                reason,
-                organizations=[org_id for org_id, _ in joined],
-                organization_sizes=[
-                    len(org_asn_cache.get(org_id, ())) for org_id, _ in joined
-                ],
+                "trimmed",
+                "notes joining large organizations other than the source's",
+                kept=asns,
+                dropped=sorted(dropped_asns),
+                dropped_organizations=[org_id for org_id, _ in dropped],
             )
-        return True
+        return trimmed, dropped_asns
 
     def _drop_single_asn_ties(self, group: Dict, peeringdb_orgs: Set[str]) -> Set[str]:
         """PeeringDB organizations that may pull ``group`` into a merge.
@@ -675,6 +728,45 @@ class NetworkGroupConsolidator:
                 if overlap:
                     overlapping_orgs.append((org_id, org_group, overlap))
 
+            bridge = (
+                self._blocks_bridge(groups, overlapping_orgs, org_asn_cache)
+                if len(overlapping_orgs) > 1
+                else None
+            )
+            if bridge is not None:
+                signal, unverified_weak, joined = bridge
+                trimmed = (
+                    None
+                    if unverified_weak
+                    else self._trim_to_source(groups, signal, joined)
+                )
+                if trimmed is None:
+                    reason = (
+                        "single unverified signal joining established organizations"
+                        if unverified_weak
+                        else "single signal joining large organizations"
+                    )
+                    for group in groups:
+                        self._review(
+                            group,
+                            "blocked_bridge",
+                            reason,
+                            organizations=[org_id for org_id, _ in joined],
+                            organization_sizes=[
+                                len(org_asn_cache.get(org_id, ()))
+                                for org_id, _ in joined
+                            ],
+                        )
+                    continue
+                groups, dropped_asns = trimmed
+                group_asn_set -= dropped_asns
+                safe_group_asns = list(group_asn_set)
+                overlapping_orgs = [
+                    (org_id, org_group, overlap & group_asn_set)
+                    for org_id, org_group, overlap in overlapping_orgs
+                    if overlap & group_asn_set
+                ]
+
             if len(overlapping_orgs) == 1:
                 # Simple case: merge into single overlapping organization
                 org_id, org_group, overlap = overlapping_orgs[0]
@@ -687,12 +779,6 @@ class NetworkGroupConsolidator:
                 org_asn_cache[org_id].update(group_asn_set)
                 for a in group_asn_set:
                     asn_to_orgs.setdefault(a, set()).add(org_id)
-
-            elif len(overlapping_orgs) > 1 and self._blocks_bridge(
-                groups, overlapping_orgs, org_asn_cache
-            ):
-                # Merge guard: logged in merge_guard_review, not applied
-                continue
 
             elif len(overlapping_orgs) > 1:
                 # Complex case: analysis groups connect multiple organizations
