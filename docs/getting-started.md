@@ -151,7 +151,7 @@ The main settings in `config.yaml`:
 | `peeringdb_asn_exclusions`, blocklists | see file | Known false organizational bridges |
 | `processing.shared_asns` | `[112]` | Anycast-service ASNs (AS112) never read as siblings from notes; IANA special-purpose ASNs are always ignored |
 | `processing.notes_transit_context.enabled` | `true` | Drop ASNs that only the regex finds in notes when every mention is about transit or peering ("Peering with:", "our upstreams", "transit provider", RPSL `import:`/`export:`); phrases in `config.yaml` |
-| `processing.merge_guard.enabled` | `false` | Guard against false merges (brand check, bridge guard); see [evaluation](merge-guard-evaluation.md) |
+| `processing.merge_guard.enabled` | `true` | Guard against false merges (brand check, bridge guard); `false` reproduces the published 2025-09-29 mappings; see [evaluation](merge-guard-evaluation.md) |
 
 Both scrapers remember failures: a website that could not be reached, or a favicon that
 failed or was not a valid image, is stored as a `*.redirect-failed` file in

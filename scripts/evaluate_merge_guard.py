@@ -66,6 +66,7 @@ def build_as_network(config, peeringdb: Path, whois: Path, network_groups: Path)
             group_type=str(row.group_type),
             asns=[int(a) for a in row.asns],
             common_attribute=str(row.common_attribute),
+            metadata=_notes_metadata(str(row.group_type), str(row.group_id)),
         )
         for row in df.itertuples(index=False)
     ]
@@ -83,6 +84,18 @@ def build_as_network(config, peeringdb: Path, whois: Path, network_groups: Path)
 
 
 NOTES_GROUP_ID = re.compile(r"(?:llm|regex)_relationship_(\d+)")
+
+
+def _notes_metadata(group_type: str, group_id: str) -> dict:
+    """The source ASN of a stored notes group, which the merge guard needs.
+
+    Exported ``network_groups`` keep no metadata; a notes group's id names its
+    source (``llm_relationship_<asn>``), as in a new run.
+    """
+    match = NOTES_GROUP_ID.fullmatch(group_id)
+    if group_type in ("llm_detected", "regex_detected") and match:
+        return {"source_asn": int(match.group(1))}
+    return {}
 
 
 def _notes_group_of_blocked_source(group, as_network, blocklist) -> bool:

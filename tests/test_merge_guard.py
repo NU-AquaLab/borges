@@ -359,6 +359,10 @@ def test_replay_drops_notes_of_blocklisted_sources():
     assert script._notes_group_of_blocked_source(regex, net, blocked)
     assert not script._notes_group_of_blocked_source(whois, net, blocked)
     assert not script._notes_group_of_blocked_source(other, net, blocked)
+    assert script._notes_metadata("llm_detected", "llm_relationship_3320") == {
+        "source_asn": 3320
+    }
+    assert script._notes_metadata("website", "website_ab12") == {}
 
 
 def test_llm_and_regex_groups_do_not_corroborate_each_other():
@@ -774,3 +778,69 @@ def test_consolidation_restores_the_garbage_collector():
         with paused_gc():
             raise RuntimeError
     assert gc.isenabled()
+
+
+DTAG = {
+    "ORG-DT": list(range(1, 13)),
+    "ORG-HT": list(range(21, 35)),
+    "ORG-TMPL": [41],
+    "ORG-TMCZ": [51, 52, 53],
+}
+
+
+def notes(source, asns, signal="llm_detected"):
+    """A notes group as ``ASNetwork.add_relationship`` builds it."""
+    prefix = "llm" if signal == "llm_detected" else "regex"
+    return NetworkGroup(
+        group_id=f"{prefix}_relationship_{source}",
+        group_type=signal,
+        asns=[source, *asns],
+        common_attribute=f"notes of AS{source}",
+        metadata={"source_asn": source},
+    )
+
+
+def _guarded(layout, groups, **settings):
+    consolidator = NetworkGroupConsolidator(
+        _orgs_network(layout, groups),
+        merge_guard=MergeGuardConfig(enabled=True, **settings),
+    )
+    result = consolidator.consolidate_groups()
+    return {frozenset(g["asns"]) for g in result}, consolidator.merge_guard_review
+
+
+def test_large_source_keeps_its_small_siblings():
+    """Deutsche Telekom's notes list its subsidiaries, one of them large."""
+    partition, review = _guarded(DTAG, [notes(1, [21, 41, 51])])
+    assert together(partition, [*DTAG["ORG-DT"], 41, *DTAG["ORG-TMCZ"]])
+    assert not together(partition, [1, 21])
+    [record] = review
+    assert record["decision"] == "trimmed"
+    assert record["dropped"] == [21]
+    assert record["dropped_organizations"] == ["ORG-HT"]
+
+
+def test_trim_can_be_turned_off():
+    partition, review = _guarded(DTAG, [notes(1, [21, 41, 51])], trim_to_source=False)
+    assert not together(partition, [1, 41])
+    assert [r["decision"] for r in review] == ["blocked_bridge"]
+
+
+def test_small_source_listing_large_orgs_is_not_trimmed():
+    """A small network naming two large providers keeps nothing of its note."""
+    partition, review = _guarded(DTAG, [notes(41, [1, 21, 51])])
+    assert not together(partition, [41, 51])
+    assert not together(partition, [1, 21])
+    assert [r["decision"] for r in review] == ["blocked_bridge"]
+
+
+def test_regex_only_bridge_is_not_trimmed():
+    """The weak-signal rule still drops the whole regex-only group."""
+    partition, review = _guarded(DTAG, [notes(1, [21, 41], signal="regex_detected")])
+    assert not together(partition, [1, 41])
+    assert [r["decision"] for r in review] == ["blocked_bridge"]
+
+
+def test_guard_is_on_by_default():
+    assert MergeGuardConfig().enabled is True
+    assert MergeGuardConfig().trim_to_source is True
