@@ -164,6 +164,7 @@ Two observations that rule out simple filters:
 | The favicon prompt ends with `VERDICT: SAME` or `VERDICT: DIFFERENT` and the verdict is parsed; answers without a verdict go through a negation-aware check | #22 | Rejections are no longer accepted |
 | Lookup-service websites (`bgp.tools`, `rdap.*`) are dropped from favicon groups under the guard | #22 | "Vedege SAS", 8 unrelated personal ASNs, falls apart |
 | `processing.notes_transit_context`: a regex-only ASN is dropped when its sentence says it is a transit provider, or its list is headed "peering with" | #25 | 27 pairs removed, 25 across organizations, all 25 read by hand and correct; no cross-organization sibling lost. "Netnod AB" 61 / 21 → 30 / 8; BBIX and PLDT separate |
+| A favicon shared by websites on two or more registrable domains with the same name (`sewan.be`, `sewan.fr`, `sewan.nl`) is accepted without asking the vision model | this page | 17 more favicon groups kept, all true brands; no labeled false group accepted. See [The favicon verdict prompt, measured](#the-favicon-verdict-prompt-measured) |
 | Merge guard on by default, with `trim_to_source` | #26 | No group spans 20 or more organizations; see [Merge guard evaluation](merge-guard-evaluation.md) |
 | Consolidation computed once per stage, with the hot paths rewritten | #23 | Stage time 3.85 s → 0.84 s (guard off), 4.60 s → 1.05 s (guard on); output byte-identical |
 | Loaders parse each input file once and no longer iterate DataFrames row by row | #24 | `load_data` 7.29 s → 1.14 s, `whois_processing` 5.46 s → 0.47 s; output byte-identical |
@@ -182,6 +183,79 @@ Two observations that rule out simple filters:
 | Removing the large-organization rule of the merge guard | Leaves only 2 labeled sibling pairs apart, but Level3 and Orange merge again in both August replays |
 | `peeringdb_tie_guard` for the AS4004 pattern | Blocks about four times more real merges than false ones; stays off, and the AS4004 exclusion stays |
 
+## The favicon verdict prompt, measured
+
+The verdict prompt of #22 was measured on the 2026-11-04 open-weight run
+(`qwen3-vl:8b-instruct` through Ollama). The favicon stage was replayed offline from
+that run's preserved favicons and redirects, without scraping and without rerunning
+the pipeline: 1,567 favicon groups of two or more ASNs, 1,551 of them identical to the
+run's accepted groups. Every group was asked again with the new prompt. The old
+prompt's cached answers were recovered for 1,496 groups.
+
+| New prompt, 1,567 answers | Single website | Several websites | All |
+|---|---|---|---|
+| `VERDICT: SAME` | 608 | 66 | 674 |
+| `VERDICT: DIFFERENT` | 736 | 150 | 886 |
+| No verdict (fallback: 3 accepted, 4 rejected) | 7 | 0 | 7 |
+
+The seven answers without a verdict are single-website groups where the model kept
+arguing about condition 2 ("the domains appear to belong to the same organization")
+with only one domain to compare. They ran to 36,000 characters.
+
+Hand labels: 129 true groups (one brand: Orange, CETIN, Sewan, Vodafone, NTT Data,
+...) and 100 false groups (template icons: WordPress, Bootstrap, Joomla, Wix, hosting
+panels, ...). They include every favicon group behind a final group spanning 10 or more
+WHOIS organizations. The labels were made by looking at the icons and the websites
+and have not been confirmed by a maintainer. The false groups are mostly template
+icons, so precision on them says little about harder cases.
+
+| Acceptance rule | True accepted | False accepted | Precision | Recall |
+|---|---|---|---|---|
+| Old prompt, old phrase check (the run) | 129 / 129 | 100 / 100 | 0.56 | 1.00 |
+| Old prompt's answers, #22 fallback | 57 / 121 | 2 / 91 | 0.97 | 0.47 |
+| New prompt, verdict | 74 / 129 | 2 / 100 | 0.97 | 0.57 |
+| New prompt, verdict, plus same-name domains | 91 / 129 | 2 / 100 | 0.98 | 0.71 |
+
+The model rejects many true brand groups, often with a bare `VERDICT: DIFFERENT`:
+Orange (Africa sites, Orange Business, Jordan/Madagascar), CETIN, Yas, Axians, Sewan,
+IONOS, Vero, NIC.br. It reads a corporate logo as "generic" under the prompt's
+conservative wording. The two false groups it accepts are small: brconecta.com.br with
+zaaztelecom.com.br, and smile-ixp.net with smn.lv.
+
+Same-name domains: when the websites sharing a favicon fall on two or more registrable
+domains with the same name (`axians.fr`, `axians.nl`, `axians.se`; `orange.jo`,
+`wholesale.orange.com`), the group is accepted without asking the model. The rule
+fires on 48 groups. The model already said SAME for 31 of them, and the other 17 are
+all labeled true. Subdomains of one registrable domain (`bgp.he.net` and `he.net`) and
+private suffixes (two `blogspot.com` sites) do not count.
+
+Consolidation replay with the same network groups, only the favicon groups changed:
+
+| Favicon groups | Guard | Groups | Spanning ≥ 2 orgs | ≥ 10 | ≥ 20 | Labeled multi-org true groups joined | False groups joined |
+|---|---|---|---|---|---|---|---|
+| Old (the run) | off | 93,443 | 1,211 | 31 | 9 | 87 / 87 | 100 / 100 |
+| Old (the run) | on | 94,028 | 1,178 | 16 | 0 | 76 / 87 | 48 / 100 |
+| New verdict | off | 94,066 | 1,079 | 18 | 2 | 69 / 87 | 2 / 100 |
+| New verdict | on | 94,149 | 1,071 | 16 | 0 | 62 / 87 | 2 / 100 |
+| New verdict + same-name domains | off | 94,052 | 1,086 | 18 | 2 | 77 / 87 | 2 / 100 |
+| New verdict + same-name domains | on | 94,138 | 1,078 | 16 | 0 | 68 / 87 | 2 / 100 |
+
+With the guard on, the same 16 groups span 10 or more organizations in every variant.
+Favicons are not what holds them together. The favicon groups are needed only for
+NTT (nttdata.com), Deutsche Telekom, Vodafone and Claro (CONECEL), all true
+multinationals. The rest are held by notes links (i3D.net, DNS-OARC, BBIX, Ilir
+Kurti, QCSTelecom, Telenet) or by shared websites (Digital Frankfurt, Sify).
+
+Single-website groups: 736 of 1,351 were answered `DIFFERENT`, often because "there is
+only one domain to compare". Accepting every single-website group without asking
+changes nothing after consolidation (62 / 87 true groups joined with the guard on, as
+with the verdict alone). Shared websites already join these ASNs, so this was not
+adopted.
+
+Stability: the 229 labeled groups were asked a second time with an empty cache and the
+run's settings (temperature 0, seed 0, four requests at a time). All 229 answers were
+identical, word for word. Other models, settings or Ollama versions were not tested.
+
 ## What is still wrong or unverified
 
 - **False links that remain with the guard off:** QIX ("provide connectivity to") still
@@ -195,9 +269,16 @@ Two observations that rule out simple filters:
   made by reading the records and have not been confirmed by a maintainer. A few are
   doubtful (aixit/IAG, AS8404/AS6830, Internetworking Atlantic/AS29988, Telekom
   Slovenije under Deutsche Telekom).
-- **The new favicon prompt is not measured on true brand groups.** Changing the prompt
-  invalidates cached answers, so its effect on real same-brand groups (Claro, Tigo,
-  Vodafone) needs a new run.
+- **The favicon verdict prompt rejects true brands.** Measured with
+  `qwen3-vl:8b-instruct` only (see above): even with the same-name rule, 38 of 129
+  labeled true groups are rejected, among them Orange Business, Orange Africa, CETIN,
+  Cellnex/Nexloop, Gamma and Taiwan Mobile. `gpt-4o-mini` was not measured. The merge
+  guard then splits 9 accepted true groups (ARIN by the `rdap.` pattern, Seacom,
+  Proact, Yas, GTD, T-Systems with Telekom.gr, ...).
+- **A `max_tokens` cap can cut off the verdict.** Answers average 1,150 characters
+  and reach 36,000 when the model loops. With `max_tokens: 256` and
+  `max_tokens_field: max_tokens` (the Ollama profile has the cap commented out), many
+  answers would end before the `VERDICT` line and fall back to the phrase check.
 - **The transit-context phrases** were designed on the same run they were measured on
   and have not been tested on another.
 - **Guard gaps:** a notes link between two small organizations is not checked (the rule
