@@ -229,10 +229,24 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   (6 yes read as reject, 4 no read as accept). Expected effect: favicon groups of
   unrelated websites with a template icon ("Deepnet" 34 ASNs / 31 WHOIS organizations,
   "Ydio LLC" 36 / 26, "ROS Telecom" 21 / 20 on the 2025-09-29 inputs) are dropped at the
-  source instead of only by the merge guard's brand check. Not measured: the effect of
-  the new prompt itself. It changes the request, so cached answers are not reused and
-  the gpt-4o-mini answers of the published run were not kept; whether a model now
-  rejects true same-brand groups (Claro, Tigo, Vodafone) needs a new run.
+  source instead of only by the merge guard's brand check. Measured with
+  `qwen3-vl:8b-instruct` on the 2026-11-04 run (the gpt-4o-mini answers of the published
+  run were not kept): 674 of 1,567 groups get `VERDICT: SAME`, 886 `DIFFERENT` and 7 no
+  verdict. On 229 hand-labeled groups the verdict keeps 74 of 129 true groups and 2 of
+  100 false ones; the old phrase check kept all of both.
+- A favicon shared by websites on two or more registrable domains with the same name
+  (`sewan.be`, `sewan.fr`, `sewan.nl`; `orange.jo`, `wholesale.orange.com`) now keeps
+  its group without asking the vision model. With the verdict prompt,
+  `qwen3-vl:8b-instruct` rejected many such groups as "generic" logos. Measured offline
+  on the 2026-11-04 run's 1,567 favicon groups, re-asked with the verdict prompt: the
+  rule fires on 48 groups. The model had accepted 31 of them, and the other 17 are all
+  true brands (Axians, IONOS, Orange Jordan/Madagascar, Proximus, Sewan, Yas, ...). Of
+  229 hand-labeled groups, true groups kept go from 74 to 91 of 129, and false groups
+  kept stay at 2 of 100. After consolidation with the merge guard, labeled
+  cross-organization true groups joined go from 62 to 68 of 87, and groups spanning 2 or
+  more WHOIS organizations go from 1,071 to 1,078. Subdomains of one registrable domain
+  and private suffixes (`blogspot.com`) do not count. See
+  `docs/consolidation-investigation.md`.
 - Merge guard (when enabled): in a `favicon_match` group, ASNs whose website matches
   `merge_guard.third_party_website_patterns` (`bgp.tools`, `rdap.`, ...) are dropped and
   the rest of the group is split by brand, as was already done for `website` groups. A
