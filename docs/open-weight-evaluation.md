@@ -1,19 +1,18 @@
 # Open-weight models: evaluation
 
-Open-weight models provide long-term usability for Borges: the pipeline keeps working
-with models whose weights are public and can be pinned, whatever happens to a hosted
-model. This page records one full run on open-weight models and how it compares with
-the published September 2025 artifacts, which used `gpt-4o-mini`, so the numbers can be
-reproduced and challenged. Setup instructions are in [local-llm.md](local-llm.md).
+This page compares one full run on open-weight models with the published September 2025
+artifacts, which used `gpt-4o-mini`. To set up a model, see [LLM backends](local-llm.md).
 
-**Summary.** On sibling extraction from PeeringDB `notes` and `aka`, Qwen3 8B gives the
-same answer as `gpt-4o-mini` on 99.4% of the rows. The large differences between the
-two mappings come from favicons, whose hashes changed over the 14 months between the
-runs. They do not appear to depend on the model. With the merge guard on, the two
-mappings keep 99.92% and 99.83% of each other's sibling pairs.
+- **Sibling extraction.** Qwen3 8B gives the same answer as `gpt-4o-mini` on 99.4% of the
+  rows sent to the LLM.
+- **Favicons.** The large differences between the two mappings come from favicons, whose
+  hashes changed in the 14 months between the runs. They do not appear to depend on the
+  model.
+- **Merge guard on.** The two mappings keep 99.92% and 99.83% of each other's sibling
+  pairs.
 
-There is no ground truth here. These numbers measure consistency with the published
-mapping, not correctness.
+There is no ground truth. These numbers measure consistency with the published mapping,
+not correctness.
 
 ## Setup
 
@@ -57,8 +56,8 @@ the current code gives 88,297 groups identical to the published ones, 227 only i
 published output and 5,298 only in the replay. The replay assigns 119,260 ASNs to groups;
 the published output has 112,350, with 4,953 additional repeated memberships.
 
-So every comparison below is between replays with the same code, using
-`scripts/evaluate_merge_guard.py` (offline: no scraping, no LLM calls). The baseline is
+Every comparison below is therefore between replays with the same code, using
+`scripts/evaluate_merge_guard.py`, which runs offline without scraping or LLM calls. The baseline is
 the published `network_groups`. Each row replaces only the named group types with those
 from this run. Replaying all of this run's groups reproduces its exported partition
 exactly (93,443 of 93,443 groups).
@@ -73,8 +72,8 @@ exactly (93,443 of 93,443 groups).
 | **All** | **99.12%** | **96.01%** | **97.05%** |
 | **All, merge guard on in both** | **99.92%** | **99.83%** | **98.88%** |
 
-A pair is two ASNs in the same group. Pair counts weigh large groups heavily, which is
-why the last column is included.
+A pair is two ASNs in the same group. Large groups dominate the pair counts, so the last
+column counts ASNs instead.
 
 | Groups spanning WHOIS organizations | Published groups, replayed | This run |
 |---|---:|---:|
@@ -120,9 +119,9 @@ separate them from the different scraping location.
 
 **New false groups appear.** One favicon shared by 123 ASNs, including a biotech company,
 a university system and LINX route collectors, produces a 180-ASN group spanning 123
-WHOIS organizations that joins LINX, TELUS, Ziply and Zenlayer. Hash blocklists cannot
-anticipate this, which is the case for the merge guard (see
-[merge-guard-evaluation.md](merge-guard-evaluation.md)).
+WHOIS organizations that joins LINX, TELUS, Ziply and Zenlayer. A hash
+blocklist cannot anticipate this. The [merge guard](merge-guard-evaluation.md) can split
+such groups, because it compares domain names.
 
 ## Runtime
 
@@ -139,16 +138,12 @@ anticipate this, which is the case for the merge guard (see
 
 - One model on one snapshot. GLM and Kimi do not fit in 12 GB and were not run.
 - The published mapping is the reference, not the truth.
-- Text and favicon effects are separated, but website change and the vision model are
-  not: both are inside the `favicon_match` row.
-- `max_tokens` was not enforced on this setup. The client sent `max_completion_tokens`,
-  which Ollama ignores, and with a limit of 256, vision answers reached 30,592
-  characters. Later versions send the limit as `max_tokens` when
-  `max_tokens_field: max_tokens` is set (see [local-llm.md](local-llm.md#ollama)); the
-  results on this page were produced without a limit.
-- `favicon_analysis` sent its per-group vision requests one at a time in this run, so
-  `max_concurrency: 4` did not apply to most of its 6 h 8 min. Later versions send them
-  concurrently.
+- The `favicon_match` row mixes two effects: changed websites and the vision model.
+- Ollama ignored the limit of `max_tokens: 256`, because the client sent it as
+  `max_completion_tokens`. Vision answers reached 30,592 characters. Later versions can
+  [enforce the limit](local-llm.md#ollama).
+- `favicon_analysis` sent most of its vision requests one at a time, so its 6 h 8 min do
+  not reflect `max_concurrency: 4`. Later versions send them concurrently.
 - The run used commit `0d7422c` plus the pandas 3 fix for `has_asn_reference`.
 
 ## Reproducing

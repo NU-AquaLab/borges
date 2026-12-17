@@ -9,11 +9,12 @@ strict: true
 nav:
   - Home: index.md
   - Getting started: getting-started.md
+  - LLM backends: local-llm.md
+  - Reference: reference.md
   - Methodology: methodology.md
-  - Open-weight models:
-      - Setup: local-llm.md
-      - Evaluation: open-weight-evaluation.md
-  - Merge guard evaluation: merge-guard-evaluation.md
+  - Evaluations:
+      - Open-weight models: open-weight-evaluation.md
+      - Merge guard: merge-guard-evaluation.md
   - Development: development.md
 
 theme:
