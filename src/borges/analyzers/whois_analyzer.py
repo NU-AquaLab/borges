@@ -1,11 +1,41 @@
 """Analyze WHOIS data for sibling AS relationships."""
 
 from collections import defaultdict
-from typing import Dict, List, Set
+from typing import Any, Dict, List, Set
 
 import pandas as pd
 
 from ..models import ASNetwork, ASRelationship, NetworkGroup
+
+
+def _sorted_asns_by_org(org_ids: pd.Series, asns: pd.Series) -> dict[Any, list[int]]:
+    """Sorted distinct ASNs of each organization, organizations in sorted order.
+
+    Same result as ``groupby(org_ids)[asns].apply(lambda x:
+    sorted(set(x.astype(int)))).to_dict()`` (NA organizations dropped), in one
+    pass instead of a pandas call per organization.
+    """
+    groups: defaultdict[Any, set[int]] = defaultdict(set)
+    for org_id, org_ok, asn in zip(
+        org_ids.tolist(), org_ids.notna().tolist(), asns.astype(int).tolist()
+    ):
+        if org_ok:
+            groups[org_id].add(asn)
+    if all(type(org_id) is str for org_id in groups):
+        return {org_id: sorted(groups[org_id]) for org_id in sorted(groups)}
+    return _groupby_sorted_asns_by_org(org_ids, asns)
+
+
+def _groupby_sorted_asns_by_org(
+    org_ids: pd.Series, asns: pd.Series
+) -> dict[Any, list[int]]:
+    """``_sorted_asns_by_org`` through pandas, which orders non-string keys itself."""
+    return (
+        pd.DataFrame({"org_id": org_ids, "ASN": asns})
+        .groupby("org_id")["ASN"]
+        .apply(lambda x: sorted(list(set(x.astype(int)))))
+        .to_dict()
+    )
 
 
 class WHOISAnalyzer:
@@ -35,19 +65,17 @@ class WHOISAnalyzer:
 
         # Group by organization ID
         if "org_id" in whois_df.columns:
-            org_groups = (
-                whois_df.groupby("org_id")["ASN"]
-                .apply(lambda x: sorted(list(set(x.astype(int)))))
-                .to_dict()
-            )
+            org_groups = _sorted_asns_by_org(whois_df["org_id"], whois_df["ASN"])
         else:
             org_groups = {}
 
         # Update AS network
         for org_id, asns in org_groups.items():
+            org_id = str(org_id)
             for asn in asns:
-                self.as_network.as_to_org[asn] = str(org_id)
-                self.as_network.org_to_as[str(org_id)].update(asns)
+                self.as_network.as_to_org[asn] = org_id
+            if asns:
+                self.as_network.org_to_as[org_id].update(asns)
 
         return org_groups
 
