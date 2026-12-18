@@ -19,6 +19,7 @@ from ..analyzers import (
     RedirectAnalyzer,
     WHOISAnalyzer,
 )
+from ..analyzers.llm_analyzer import favicon_brand_domains
 from ..analyzers.network_consolidator import paused_gc
 from ..data import (
     DataAggregator,
@@ -923,6 +924,22 @@ class FaviconAnalysisStage(PipelineStage):
                                 (favicon_hash, asn_list, domains, validated_urls)
                             )
 
+                    brand_domains = [
+                        item for item in pending if favicon_brand_domains(item[2])
+                    ]
+                    for favicon_hash, asn_list, domains, _ in brand_domains:
+                        llm_organizational_matches += 1
+                        favicon_hash_to_asns[favicon_hash] = [
+                            item["asn"] for item in asn_list
+                        ]
+                        favicon_hash_to_urls[favicon_hash] = domains
+                    pending = [
+                        item for item in pending if not favicon_brand_domains(item[2])
+                    ]
+                    logger.info(
+                        f"Accepted {len(brand_domains)} favicons shared by one "
+                        "brand name on several domains without asking the model"
+                    )
                     logger.info(
                         f"Asking the vision model about {len(pending)} favicons "
                         "shared by 2+ ASNs"

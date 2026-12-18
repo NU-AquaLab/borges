@@ -6,6 +6,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
+import tldextract
 from langchain_core.messages import HumanMessage
 from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import PromptTemplate
@@ -483,6 +484,38 @@ def favicon_answer_accepts(answer: Optional[str]) -> bool:
         return False
     lower = text.lower()
     return any(phrase in lower for phrase in _FAVICON_ACCEPTANCE)
+
+
+_DOMAIN_EXTRACT = tldextract.TLDExtract(
+    suffix_list_urls=(), cache_dir=None, include_psl_private_domains=True
+)
+
+
+def favicon_brand_domains(urls: List[str]) -> bool:
+    """Whether the websites sharing a favicon are one brand on several domains.
+
+    True when the URLs fall on at least two registrable domains that all carry
+    the same name, such as ``sewan.be``, ``sewan.fr`` and ``sewan.nl``, or
+    ``orange.jo`` and ``wholesale.orange.com``. A shared favicon on such sites
+    is the brand's own icon, so the group needs no vision answer. Subdomains of
+    a single registrable domain do not count (``bgp.he.net`` and ``he.net``),
+    and private suffixes are respected, so two ``blogspot.com`` sites are
+    different names.
+
+    Parameters
+    ----------
+    urls : list of str
+        Final website URLs of the ASNs that share the favicon.
+
+    Returns
+    -------
+    bool
+        Whether the group is accepted without asking the vision model.
+    """
+    parts = [_DOMAIN_EXTRACT(url) for url in urls if url]
+    registrable = {f"{p.domain}.{p.suffix}".lower() for p in parts if p.suffix}
+    names = {p.domain.lower() for p in parts if p.suffix}
+    return len(registrable) >= 2 and len(names) == 1 and "" not in names
 
 
 class FaviconAnalyzer:
