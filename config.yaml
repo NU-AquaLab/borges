@@ -96,6 +96,12 @@ processing:
     - 4004     # Sprint ASN creates false Sprint-Orange bridge (appears in Orange PeeringDB org, Sprint WHOIS org)
     - 140307   # PTCL - Pakistan Telecommunication Company Limited. This is the ASN used by DE-CIX Karachi but operated by PTCL. Gets merged with AS2Org data (Sep 28, 2025)
   
+  # ASNs of anycast services that many unrelated networks host or announce.
+  # They are never read as siblings from notes or aka. IANA special-purpose
+  # ASNs (documentation, private use, AS_TRANS, reserved) are always ignored.
+  shared_asns:
+    - 112      # AS112 project (RFC 7534): reverse DNS sink hosted by many IXPs and ISPs
+
   # Guard against false merges in consolidation (see CHANGELOG). Off by default:
   # enabling it changes results. Decisions go to data/output/merge_guard_review_*.json
   merge_guard:
@@ -259,6 +265,12 @@ processing:
       - Only group if you're confident it's genuine corporate branding
       
       Return your analysis indicating if these appear to be from the same organization. Be extremely conservative - it's better to miss a real relationship than create false groupings.
+      
+      Finish your answer with exactly one line, either:
+      VERDICT: SAME
+      or:
+      VERDICT: DIFFERENT
+      Write VERDICT: SAME only if all the conditions above are met; otherwise write VERDICT: DIFFERENT.
 
 output:
   formats:

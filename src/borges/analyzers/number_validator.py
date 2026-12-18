@@ -2,9 +2,63 @@
 
 import re
 import logging
-from typing import List, Set, Tuple
+from typing import Iterable, List, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
+
+# IANA special-purpose and reserved AS numbers (RFC 1930, 5398, 6793, 6996,
+# 7300 and the IANA AS number registry). None of them identifies an
+# organization, so none can be a sibling.
+SPECIAL_PURPOSE_ASN_RANGES: Tuple[Tuple[int, int], ...] = (
+    (0, 0),  # reserved
+    (23456, 23456),  # AS_TRANS
+    (64496, 64511),  # documentation
+    (64512, 65534),  # private use
+    (65535, 65535),  # reserved
+    (65536, 65551),  # documentation
+    (65552, 131071),  # reserved
+    (4200000000, 4294967294),  # private use
+    (4294967295, 4294967295),  # reserved
+)
+
+# Route-server documentation writes the peer's ASN as a placeholder:
+# "PEER-AS1", "PEER-AS1&AS2", "PEER-AS1/AS2", "PEER-AS1, AS2". The whole
+# placeholder is masked, continuation forms included, before ASNs are read.
+_PLACEHOLDER_CONTINUATION = re.compile(
+    r"PEER-?AS\d*(?:\s*[&/,]\s*(?:PEER-?)?AS\d+)+", re.IGNORECASE
+)
+_PLACEHOLDER = re.compile(r"PEER-AS\d+", re.IGNORECASE)
+
+
+def mask_placeholders(text: str) -> str:
+    """Replace ``PEER-AS<n>`` placeholders (and their continuations) with ``PEER-ASX``."""
+    text = _PLACEHOLDER_CONTINUATION.sub("PEER-ASX", text)
+    return _PLACEHOLDER.sub("PEER-ASX", text)
+
+
+def is_special_purpose_asn(
+    asn: int, shared_asns: Optional[Iterable[int]] = None
+) -> bool:
+    """Whether ``asn`` cannot denote a sibling network.
+
+    True for IANA special-purpose and reserved numbers, and for the ASNs in
+    ``shared_asns`` (default: ``processing.shared_asns``), which are anycast
+    services operated by many unrelated networks (AS112).
+
+    Args:
+        asn: AS number to check
+        shared_asns: Shared-service ASNs; read from the configuration when None
+
+    Returns:
+        True if the ASN must not be reported as a related ASN
+    """
+    if any(low <= asn <= high for low, high in SPECIAL_PURPOSE_ASN_RANGES):
+        return True
+    if shared_asns is None:
+        from ..config import get_config
+
+        shared_asns = get_config().processing.shared_asns
+    return asn in set(shared_asns)
 
 
 def is_bgp_community_pattern(text: str, number: str) -> bool:
@@ -93,14 +147,14 @@ def extract_numbers_from_text(text: str) -> Set[int]:
         text: Input text to search for numbers
 
     Returns:
-        Set of numbers in valid ASN range (1-400000)
+        Set of numbers in valid ASN range (1-400000), without special-purpose
+        and shared-service ASNs (see is_special_purpose_asn)
     """
     if not text:
         return set()
 
-    # Pre-filter: Remove PEER-AS patterns to prevent extracting numbers from placeholders
-    # Replace patterns like "PEER-AS1", "PEER-AS2" with "PEER-ASX" to avoid number extraction
-    cleaned_text = re.sub(r"PEER-AS\d+", "PEER-ASX", text, flags=re.IGNORECASE)
+    # Pre-filter: mask PEER-AS placeholders so their numbers are not extracted
+    cleaned_text = mask_placeholders(text)
 
     # Find all potential ASN numbers using multiple patterns:
     # 1. AS12345 format (most reliable)
@@ -162,12 +216,15 @@ def extract_numbers_from_text(text: str) -> Set[int]:
                     all_numbers.add(num_str)
 
     # Convert to int and filter to valid ASN range
+    from ..config import get_config
+
+    shared_asns = set(get_config().processing.shared_asns)
     valid_asns = set()
     for num_str in all_numbers:
         try:
             num = int(num_str)
             # ASN range: 1 to 400000 (approximate upper bound for valid ASNs)
-            if 1 <= num <= 400000:
+            if 1 <= num <= 400000 and not is_special_purpose_asn(num, shared_asns):
                 valid_asns.add(num)
         except ValueError:
             # Skip invalid numbers

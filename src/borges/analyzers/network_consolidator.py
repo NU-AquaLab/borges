@@ -37,237 +37,15 @@ class _UnionFind:
             self.parent[self.find(other)] = self.find(items[0])
 
 
-# MEGA_GROUP_ASNS: set[int] = set()
 logger = logging.getLogger(__name__)
 
-# # FORENSIC DEBUG - REMOVE AFTER INVESTIGATION
-# # All 141 ASNs from the problematic mega-group for tracking
-# MEGA_GROUP_ASNS = {
-#     1, 2, 34, 189, 199, 200, 201, 202, 203, 209, 279, 281, 560, 594, 595, 596, 597, 598,
-#     2379, 2551, 3356, 3447, 3508, 3549, 3561, 3831, 3908, 3909, 3910, 3951, 4015, 4048,
-#     4212, 4281, 4282, 4283, 4284, 4285, 4287, 4288, 4289, 4290, 4291, 4292, 4293, 4294,
-#     4295, 4296, 4297, 4298, 4323, 4911, 5668, 5737, 5778, 6100, 6222, 6223, 6224, 6225,
-#     6226, 6227, 6347, 6367, 6395, 6467, 6484, 6640, 6745, 7037, 7161, 7176, 7191, 7359,
-#     7776, 7911, 7986, 7987, 7988, 7989, 7990, 7991, 8043, 8895, 10383, 10424, 10753,
-#     10825, 10826, 10827, 10828, 10829, 10830, 10831, 10832, 10833, 10960, 11104, 11213,
-#     11225, 11226, 11398, 11412, 11530, 11538, 13787, 14905, 14910, 14921, 16718, 16835,
-#     16852, 16941, 17047, 17402, 18494, 18756, 19094, 19591, 19962, 20476, 20759, 22026,
-#     22186, 22561, 23126, 26458, 27497, 30686, 32421, 32855, 202818, 208520, 210859,
-#     211764, 393645, 393789, 394120, 394125, 394179, 394190
-# }
-#
-# KEY_TARGET_ASNS = {34: "University of Delaware", 8895: "King Abdul Aziz City", 3356: "Level3"}
-#
-# # SPRINT-ORANGE FORENSIC TRACKING (Aug 17, 2025)
-# SPRINT_ORANGE_TARGET_ASNS = {
-#     1239: "Sprint",
-#     5511: "Orange",
-#     250: "AS250.net Foundation",
-#     215007: "BOZHAN LIANG",
-#     62269: "Lukas Schauer",
-#     211035: "PHANTOM HIVE NETWORK LTD",
-#     46562: "Performive",
-#     200508: "SOROK76 LTD",
-#     200226: "Ren Yamamoto",
-#     41103: "teleBIZZ",
-#     35787: "ISLAND-SERWIS-NET",
-#     147079: "PT Diaza Lintas Asia"
-# }
+# Group types read from the same PeeringDB notes/aka text: one source of
+# evidence, so the merge guard never lets one corroborate the other
+_SIGNAL_FAMILY = {"regex_detected": "llm_detected"}
 
 
-# # class ForensicLogger:
-# #     """FORENSIC DEBUG - REMOVE AFTER INVESTIGATION"""
-# #     def __init__(self, output_dir: Path = None):
-# #         self.output_dir = output_dir or Path("data/forensic")
-# #         self.output_dir.mkdir(parents=True, exist_ok=True)
-# #         self.stage_counter = 0
-# #         self.forensic_trace = []
-# #         self.timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-# #
-# #         # Track ASN changes for detailed analysis
-# #         self.asn_change_log = []
-# #
-# #     def log_stage(self, stage_name: str, groups: Dict[str, Dict], description: str = ""):
-# #         """Log a forensic stage with all group information."""
-# #         self.stage_counter += 1
-# #         stage_id = f"stage_{self.stage_counter:03d}_{stage_name}"
-# #
-# #         # Create forensic entry
-# #         forensic_entry = {
-# #             "stage_id": stage_id,
-# #             "stage_name": stage_name,
-# #             "description": description,
-# #             "timestamp": datetime.now().isoformat(),
-# #             "total_groups": len(groups),
-# #             "groups": self._serialize_groups(groups),
-# #             "mega_group_analysis": self._analyze_mega_groups(groups)
-# #         }
-# #
-# #         # Save stage file
-# #         stage_file = self.output_dir / f"{stage_id}.json"
-# #         with open(stage_file, 'w') as f:
-# #             json.dump(forensic_entry, f, indent=2, default=str)
-# #
-# #         # Add to trace
-# #         self.forensic_trace.append({
-# #             "stage": stage_id,
-# #             "description": description,
-# #             "mega_asns_count": len(forensic_entry["mega_group_analysis"]["mega_asns_found"]),
-# #             "groups_with_mega": len(forensic_entry["mega_group_analysis"]["groups_with_mega_asns"])
-# #         })
-# #
-# #         logger.info(f"FORENSIC: Logged stage {stage_id} with {len(groups)} groups")
-# #
-# #     def log_analysis_step(self, step_name: str, analysis_type: str, before_asns: set, after_asns: set, source_info: dict = None):
-# #         """Log ASN-level changes during analysis steps."""
-# #         added_asns = after_asns - before_asns
-# #         removed_asns = before_asns - after_asns
-# #
-# #         # Check for mega ASN changes
-# #         mega_added = added_asns & MEGA_GROUP_ASNS
-# #         mega_removed = removed_asns & MEGA_GROUP_ASNS
-# #
-# #         # Check for key target changes
-# #         key_targets_added = {asn: KEY_TARGET_ASNS[asn] for asn in added_asns if asn in KEY_TARGET_ASNS}
-# #         key_targets_removed = {asn: KEY_TARGET_ASNS[asn] for asn in removed_asns if asn in KEY_TARGET_ASNS}
-# #
-# #         change_log = {
-# #             "timestamp": datetime.now().isoformat(),
-# #             "step_name": step_name,
-# #             "analysis_type": analysis_type,
-# #             "source_info": source_info or {},
-# #             "asn_changes": {
-# #                 "added_count": len(added_asns),
-# #                 "removed_count": len(removed_asns),
-# #                 "added_asns": sorted(list(added_asns)),
-# #                 "removed_asns": sorted(list(removed_asns))
-# #             },
-# #             "mega_asn_changes": {
-# #                 "added_mega": sorted(list(mega_added)),
-# #                 "removed_mega": sorted(list(mega_removed)),
-# #                 "mega_added_count": len(mega_added),
-# #                 "mega_removed_count": len(mega_removed)
-# #             },
-# #             "key_targets_changed": {
-# #                 "added_targets": key_targets_added,
-# #                 "removed_targets": key_targets_removed
-# #             }
-# #         }
-# #
-# #         self.asn_change_log.append(change_log)
-# #
-# #         # Log critical changes
-# #         if mega_added or mega_removed or key_targets_added or key_targets_removed:
-# #             logger.warning(f"FORENSIC CRITICAL: {step_name} - Mega ASNs added: {list(mega_added)}, removed: {list(mega_removed)}")
-# #             logger.warning(f"FORENSIC CRITICAL: {step_name} - Key targets added: {key_targets_added}, removed: {key_targets_removed}")
-# #
-# #         return change_log
-# #
-# #     def save_asn_changes_summary(self):
-# #         """Save detailed ASN change log to file."""
-# #         if not self.asn_change_log:
-# #             return
-# #
-# #         changes_file = self.output_dir / f"asn_changes_detailed_{self.timestamp}.json"
-# #
-# #         summary = {
-# #             "investigation_timestamp": self.timestamp,
-# #             "total_changes_logged": len(self.asn_change_log),
-# #             "asn_change_log": self.asn_change_log,
-# #             "mega_group_asns_tracked": sorted(list(MEGA_GROUP_ASNS)),
-# #             "key_targets": KEY_TARGET_ASNS
-# #         }
-# #
-# #         with open(changes_file, 'w') as f:
-# #             json.dump(summary, f, indent=2, default=str)
-# #
-# #         logger.info(f"FORENSIC: Saved detailed ASN changes to {changes_file}")
-# #
-# #     def _serialize_groups(self, groups: Dict[str, Dict]) -> List[Dict]:
-# #         """Serialize groups for JSON output."""
-# #         serialized = []
-# #         for group_id, group in groups.items():
-# #             try:
-# #                 serialized_group = {
-# #                     "group_id": group_id,
-# #                     "group_name": group.get("group_name", []),
-# #                     "group_type": group.get("group_type", "unknown"),
-# #                     "asns": self._safe_serialize_asns(group.get("asns", [])),
-# #                     "sources": group.get("sources", []),
-# #                     "merge_provenance": group.get("merge_provenance", []),
-# #                     "metadata": group.get("metadata", {})
-# #                 }
-# #                 serialized.append(serialized_group)
-# #             except Exception as e:
-# #                 logger.error(f"Error serializing group {group_id}: {e}")
-# #                 serialized.append({"group_id": group_id, "error": str(e)})
-# #         return serialized
-# #
-# #     def _safe_serialize_asns(self, asns):
-# #         """Safely serialize ASN data."""
-# #         if isinstance(asns, (list, tuple)):
-# #             return [int(asn) for asn in asns if isinstance(asn, (int, str)) and str(asn).isdigit()]
-# #         elif isinstance(asns, (int, str)) and str(asns).isdigit():
-# #             return [int(asns)]
-# #         else:
-# #             return []
-# #
-# #     def _analyze_mega_groups(self, groups: Dict[str, Dict]) -> Dict:
-# #         """Analyze which groups contain mega-group ASNs."""
-# #         mega_asns_found = set()
-# #         groups_with_mega_asns = []
-# #         key_targets_found = {}
-# #
-# #         for group_id, group in groups.items():
-# #             group_asns = set(self._safe_serialize_asns(group.get("asns", [])))
-# #             mega_overlap = group_asns & MEGA_GROUP_ASNS
-# #             key_targets_in_group = {asn: name for asn, name in KEY_TARGET_ASNS.items() if asn in group_asns}
-# #
-# #             if mega_overlap:
-# #                 mega_asns_found.update(mega_overlap)
-# #                 groups_with_mega_asns.append({
-# #                     "group_id": group_id,
-# #                     "group_name": group.get("group_name", "Unknown"),
-# #                     "group_type": group.get("group_type", "unknown"),
-# #                     "total_asns": len(group_asns),
-# #                     "mega_asns": sorted(list(mega_overlap)),
-# #                     "key_targets": key_targets_in_group,
-# #                     "sources": group.get("sources", [])
-# #                 })
-# #
-# #             # Track key targets
-# #             for asn, name in key_targets_in_group.items():
-# #                 if name not in key_targets_found:
-# #                     key_targets_found[name] = []
-# #                 key_targets_found[name].append(group_id)
-# #
-# #         return {
-# #             "mega_asns_found": sorted(list(mega_asns_found)),
-# #             "groups_with_mega_asns": groups_with_mega_asns,
-# #             "key_targets_distribution": key_targets_found,
-# #             "summary": f"Found {len(mega_asns_found)}/141 mega ASNs in {len(groups_with_mega_asns)} groups"
-# #         }
-# #
-# #     def save_final_summary(self):
-# #         """Save the complete forensic trace."""
-# #         summary = {
-# #             "investigation_timestamp": self.timestamp,
-# #             "total_stages": self.stage_counter,
-# #             "trace": self.forensic_trace,
-# #             "mega_group_asns_tracked": sorted(list(MEGA_GROUP_ASNS)),
-# #             "key_targets": KEY_TARGET_ASNS
-# #         }
-# #
-# #         summary_file = self.output_dir / f"forensic_summary_{self.timestamp}.json"
-# #         with open(summary_file, 'w') as f:
-# #             json.dump(summary, f, indent=2, default=str)
-# #
-# #         logger.info(f"FORENSIC: Complete trace saved to {summary_file}")
-# #
-# #         # Also save detailed ASN changes
-# #         self.save_asn_changes_summary()
-# #
-# #         return summary_file
+def _signal_family(group_type: str) -> str:
+    return _SIGNAL_FAMILY.get(group_type, group_type)
 
 
 class NetworkGroupConsolidator:
@@ -298,10 +76,6 @@ class NetworkGroupConsolidator:
         # One record per analysis group the guard split, rejected or blocked
         self.merge_guard_review: List[Dict] = []
         self._corroboration: Dict[str, "_UnionFind"] = {}
-
-        # # FORENSIC DEBUG - REMOVE AFTER INVESTIGATION
-        # self.forensic_logger = ForensicLogger()
-        # logger.info("FORENSIC: Initialized forensic logging for consolidation process")
 
     def _filter_blocked_asns(self, asns: List[int]) -> List[int]:
         """Filter out blocked ASNs from a list.
@@ -571,26 +345,46 @@ class NetworkGroupConsolidator:
         are split by brand and members without a brand partner are dropped.
         Smaller groups are kept; when their websites disagree on the brand they
         stay unverified, so the bridge guard still applies to them.
+
+        Members whose website is a lookup service (``bgp.tools``, ``rdap.``,
+        ...) are dropped first: the service's favicon says nothing about the
+        networks listed there. The rest of such a group is always split by brand.
         """
+        third_party = [
+            asn
+            for asn in group.asns
+            if self._third_party_pattern(self._asn_website(asn))
+        ]
+        members = [asn for asn in group.asns if asn not in third_party]
+
         by_brand: Dict[str, List[int]] = defaultdict(list)
-        for asn in group.asns:
+        for asn in members:
             brand = self._brand(self._asn_website(asn))
             if brand:
                 by_brand[brand].append(asn)
 
-        if len(by_brand) == 1 and sum(map(len, by_brand.values())) == len(group.asns):
-            return [self._verified(group)]
-        if self._org_span(group.asns) < self.merge_guard.brand_check_min_orgs:
-            return [self._verified(group, False)]
+        if not third_party:
+            if len(by_brand) == 1 and sum(map(len, by_brand.values())) == len(members):
+                return [self._verified(group)]
+            if self._org_span(group.asns) < self.merge_guard.brand_check_min_orgs:
+                return [self._verified(group, False)]
 
         kept = {b: sorted(a) for b, a in by_brand.items() if len(a) >= 2}
         kept_asns = {a for asns in kept.values() for a in asns}
+        details = {}
+        if third_party:
+            details["third_party"] = sorted(third_party)
         self._review(
             group,
             "split" if kept else "rejected",
-            "favicon shared by websites of different brands",
+            (
+                "favicon shared with third-party lookup-service websites"
+                if third_party
+                else "favicon shared by websites of different brands"
+            ),
             kept=dict(sorted(kept.items())),
             dropped=sorted(a for a in group.asns if a not in kept_asns),
+            **details,
         )
         return [
             NetworkGroup(
@@ -603,13 +397,19 @@ class NetworkGroupConsolidator:
             for brand, asns in sorted(kept.items())
         ]
 
-    def _is_third_party_website(self, group: NetworkGroup) -> bool:
-        """A lookup service (RIR RDAP, bgp.tools, ...) is not a network's site."""
-        host = str(group.common_attribute).lower()
-        pattern = next(
+    def _third_party_pattern(self, website: Optional[str]) -> Optional[str]:
+        """The ``third_party_website_patterns`` entry ``website`` matches, if any."""
+        if not website:
+            return None
+        host = str(website).lower()
+        return next(
             (p for p in self.merge_guard.third_party_website_patterns if p in host),
             None,
         )
+
+    def _is_third_party_website(self, group: NetworkGroup) -> bool:
+        """A lookup service (RIR RDAP, bgp.tools, ...) is not a network's site."""
+        pattern = self._third_party_pattern(group.common_attribute)
         if pattern:
             self._review(
                 group,
@@ -640,7 +440,8 @@ class NetworkGroupConsolidator:
 
         Two organizations are corroborated for signal ``t`` when WHOIS
         organizations (and, optionally, PeeringDB organizations) plus analysis
-        groups of any type other than ``t`` connect them.
+        groups of any type other than ``t`` connect them. ``llm_detected`` and
+        ``regex_detected`` come from the same notes and count as one type.
         """
         for signal in {g.group_type for g in groups}:
             uf = _UnionFind()
@@ -650,7 +451,7 @@ class NetworkGroupConsolidator:
                 for asns in self.as_network.peeringdb_org_to_as.values():
                     uf.union_all(self._filter_blocked_asns(sorted(asns)))
             for group in groups:
-                if group.group_type != signal:
+                if _signal_family(group.group_type) != _signal_family(signal):
                     uf.union_all(self._filter_blocked_asns(group.asns))
             self._corroboration[signal] = uf
 
@@ -676,9 +477,10 @@ class NetworkGroupConsolidator:
         if not self.merge_guard.enabled:
             return False
         types = {g.group_type for g in groups}
-        if len(types) > 1:
+        if len({_signal_family(t) for t in types}) > 1:
             return False
-        signal = next(iter(types))
+        # The same ASNs from the LLM and from the regex: the LLM's rule applies
+        signal = "llm_detected" if "llm_detected" in types else next(iter(types))
         unverified_weak = signal in self.merge_guard.weak_signals and not any(
             g.metadata.get("brand_verified") for g in groups
         )
@@ -1311,6 +1113,7 @@ class NetworkGroupConsolidator:
             "shared_domain": "domain_analysis",
             "favicon_match": "favicon_analysis",
             "organization_related": "llm_analysis",
+            "regex_detected": "notes_regex",
         }
         return source_mapping.get(group_type, group_type)
 
@@ -1479,10 +1282,7 @@ class NetworkGroupConsolidator:
         return df
 
     def _deduplicate_by_asn_set(self, groups: List[Dict]) -> List[Dict]:
-        """Intelligently consolidate groups while respecting organizational boundaries.
-
-        Only merges groups if they have identical ASN sets AND compatible organizational identity.
-        This prevents incorrect merging of unrelated organizations that happen to share ASNs.
+        """Merge groups that have identical ASN sets.
 
         Args:
             groups: List of group dictionaries
@@ -1492,59 +1292,6 @@ class NetworkGroupConsolidator:
         """
         from collections import defaultdict
         import traceback
-
-        def _are_organizations_compatible(group1: Dict, group2: Dict) -> bool:
-            """Check if two groups represent compatible organizations that can be merged.
-
-            Args:
-                group1, group2: Group dictionaries to compare
-
-            Returns:
-                True if groups can be safely merged, False otherwise
-            """
-            # Get organization IDs for both groups
-            group1_ids = group1.get("group_id", [])
-            group2_ids = group2.get("group_id", [])
-
-            if isinstance(group1_ids, str):
-                group1_ids = [group1_ids]
-            if isinstance(group2_ids, str):
-                group2_ids = [group2_ids]
-
-            # Extract country/source info from org IDs
-            def get_org_info(org_ids):
-                countries = set()
-                sources = set()
-                for org_id in org_ids:
-                    if "ARIN" in org_id:
-                        countries.add("US")
-                        sources.add("ARIN")
-                    elif "LACNIC" in org_id:
-                        countries.add("BR")  # or other LACNIC countries
-                        sources.add("LACNIC")
-                    elif "RIPE" in org_id:
-                        countries.add("EU")
-                        sources.add("RIPE")
-                    elif "APNIC" in org_id:
-                        countries.add("APAC")
-                        sources.add("APNIC")
-                return countries, sources
-
-            countries1, sources1 = get_org_info(group1_ids)
-            countries2, sources2 = get_org_info(group2_ids)
-
-            # Only block merges for clearly incompatible organizations
-            group1_names = group1.get("group_name", [])
-            group2_names = group2.get("group_name", [])
-
-            # Convert to lists if they're strings
-            if isinstance(group1_names, str):
-                group1_names = [group1_names]
-            if isinstance(group2_names, str):
-                group2_names = [group2_names]
-
-            # Allow all merges - let ASN overlap determine consolidation
-            return True
 
         def _extract_asns(asns_data):
             """Recursively extract all ASNs from any data structure."""
@@ -1643,63 +1390,9 @@ class NetworkGroupConsolidator:
                 group["primary_name"] = self._select_best_name(group["group_name"])
                 deduplicated_groups.append(group)
             else:
-                # Before merging, check if all groups are organizationally compatible
-                can_merge = True
-                for i in range(len(duplicate_groups)):
-                    for j in range(i + 1, len(duplicate_groups)):
-                        if not _are_organizations_compatible(
-                            duplicate_groups[i], duplicate_groups[j]
-                        ):
-                            can_merge = False
-                            break
-                    if not can_merge:
-                        break
-
-                if can_merge:
-                    # Safe to merge - groups represent the same organizational entity
-                    merged_group = self._merge_duplicate_groups(duplicate_groups)
-
-                    deduplicated_groups.append(merged_group)
-                else:
-                    # Cannot merge - keep groups separate with unique ASN-based identifiers
-                    group_names = [
-                        str(
-                            g.get("group_name", ["Unknown"])[0]
-                            if isinstance(g.get("group_name"), list)
-                            else g.get("group_name", "Unknown")
-                        )
-                        for g in duplicate_groups
-                    ]
-                    asn_list = sorted(list(asn_set))
-                    logger.info(
-                        f"BLOCKED merge of {len(duplicate_groups)} groups with identical {len(asn_list)} ASNs due to incompatible organizations"
-                    )
-
-                    for i, group in enumerate(duplicate_groups):
-                        # Add each group separately with modified group_id to ensure uniqueness
-                        modified_group = group.copy()
-
-                        # Ensure group_id and group_name are in list format
-                        if not isinstance(modified_group.get("group_id"), list):
-                            modified_group["group_id"] = [
-                                modified_group.get("group_id", f"unknown_{i}")
-                            ]
-                        if not isinstance(modified_group.get("group_name"), list):
-                            modified_group["group_name"] = [
-                                modified_group.get("group_name", f"Unknown Group {i}")
-                            ]
-
-                        # Add distinguishing suffix to prevent future conflicts
-                        original_id = modified_group["group_id"][0]
-                        modified_group["group_id"] = [f"{original_id}_distinct_{i}"]
-                        modified_group["primary_name"] = self._select_best_name(
-                            modified_group["group_name"]
-                        )
-
-                        deduplicated_groups.append(modified_group)
-                        print(
-                            f"  Kept separate: {modified_group['group_name'][0]} (ID: {modified_group['group_id'][0]})"
-                        )
+                deduplicated_groups.append(
+                    self._merge_duplicate_groups(duplicate_groups)
+                )
 
         return deduplicated_groups
 
@@ -1932,30 +1625,18 @@ class NetworkGroupConsolidator:
             for peeringdb_org in peeringdb_orgs:
                 peeringdb_org_to_groups[peeringdb_org].append(i)
 
-        # Build merge clusters - groups that should be merged together
-        merge_clusters = []
-        processed_groups = set()
-
-        for peeringdb_org, group_indices in peeringdb_org_to_groups.items():
-            if len(group_indices) > 1:
-                # Multiple groups share this PeeringDB org - they should be merged
-                cluster = set(group_indices)
-
-                # Check if any of these groups are already in a cluster
-                existing_cluster = None
-                for existing in merge_clusters:
-                    if cluster & existing:
-                        existing_cluster = existing
-                        break
-
-                if existing_cluster:
-                    # Merge with existing cluster
-                    existing_cluster.update(cluster)
-                else:
-                    # Create new cluster
-                    merge_clusters.append(cluster)
-
-                processed_groups.update(group_indices)
+        # Merge clusters: connected components of the groups that share a
+        # PeeringDB org (union-find over group indices, so a PeeringDB org that
+        # touches two clusters joins them and no group ends up in two clusters)
+        shared = [idx for idx in peeringdb_org_to_groups.values() if len(idx) > 1]
+        uf = _UnionFind()
+        for group_indices in shared:
+            uf.union_all(group_indices)
+        clusters: Dict[int, Set[int]] = {}
+        for group_indices in shared:
+            clusters.setdefault(uf.find(group_indices[0]), set()).update(group_indices)
+        merge_clusters = list(clusters.values())
+        processed_groups = set().union(*merge_clusters)
 
         merged_groups = []
 

@@ -6,6 +6,19 @@ or LLM calls: the ``load_data`` stage is replayed on the run's PeeringDB and
 WHOIS snapshots, and the analysis groups are read back from the run's exported
 ``network_groups`` file. Consolidation then runs with the merge guard on or off.
 
+So that a replay honors the given configuration the way a new run would, two
+kinds of stored groups are not taken as they are:
+
+- ``website`` groups are rebuilt from the replayed PeeringDB websites, which
+  already leave out ``peeringdb_asn_exclusions``, ``asn_blocklist`` and
+  ``domain_blocklist`` (a stored group could still contain AS4004);
+- notes groups (``llm_detected``, ``regex_detected``) whose source ASN is in
+  ``asn_blocklist`` are dropped: a new run does not analyze its notes. Older
+  runs also stored WHOIS relationships as ``llm_detected``; a group equal to
+  its source's WHOIS organization is kept.
+
+Groups from favicons and redirects are replayed as stored.
+
 Example (on the machine holding the run)::
 
     python scripts/evaluate_merge_guard.py \\
@@ -19,6 +32,7 @@ Example (on the machine holding the run)::
 
 import argparse
 import json
+import re
 import sys
 import time
 from collections import Counter
@@ -29,7 +43,7 @@ import pandas as pd
 from borges.analyzers.network_consolidator import NetworkGroupConsolidator
 from borges.config import load_config, set_config
 from borges.models import NetworkGroup
-from borges.pipeline.stages import LoadDataStage
+from borges.pipeline.stages import LoadDataStage, NetworkGroupConsolidationStage
 
 ORG_SPAN_THRESHOLDS = [2, 5, 10, 20, 50]
 
@@ -46,7 +60,7 @@ def build_as_network(config, peeringdb: Path, whois: Path, network_groups: Path)
     as_network = context["as_network"]
 
     df = pd.read_parquet(network_groups)
-    as_network.network_groups = [
+    stored = [
         NetworkGroup(
             group_id=str(row.group_id),
             group_type=str(row.group_type),
@@ -55,7 +69,33 @@ def build_as_network(config, peeringdb: Path, whois: Path, network_groups: Path)
         )
         for row in df.itertuples(index=False)
     ]
+    blocklist = set(config.processing.asn_blocklist)
+    as_network.network_groups = [
+        g
+        for g in stored
+        if g.group_type != "website"
+        and not _notes_group_of_blocked_source(g, as_network, blocklist)
+    ]
+    NetworkGroupConsolidationStage(
+        "network_consolidation", config.model_dump()
+    )._create_website_network_groups(as_network)
     return as_network
+
+
+NOTES_GROUP_ID = re.compile(r"(?:llm|regex)_relationship_(\d+)")
+
+
+def _notes_group_of_blocked_source(group, as_network, blocklist) -> bool:
+    """Whether ``group`` comes from the notes of an ASN in ``asn_blocklist``."""
+    if group.group_type not in ("llm_detected", "regex_detected"):
+        return False
+    match = NOTES_GROUP_ID.fullmatch(group.group_id)
+    if not match or int(match.group(1)) not in blocklist:
+        return False
+    source = int(match.group(1))
+    whois_org = as_network.organizations.get(as_network.as_to_org.get(source))
+    # WHOIS relationships of older runs: same ASNs as the source's organization
+    return not (whois_org and set(whois_org.asns) == set(group.asns))
 
 
 def org_span(asns, asn_to_org) -> int:

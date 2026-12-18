@@ -205,8 +205,11 @@ class MergeGuardConfig(BaseModel):
     """
 
     enabled: bool = False
-    # Signals too weak to join established organizations on their own
-    weak_signals: List[str] = ["favicon_match", "website", "redirect_target"]
+    # Signals too weak to join established organizations on their own.
+    # regex_detected: ASNs written in notes/aka that the LLM did not report
+    weak_signals: List[str] = [
+        "favicon_match", "website", "redirect_target", "regex_detected",
+    ]  # fmt: skip
     # Organizations with at least this many ASNs count as established
     established_org_size: int = 2
     # No single signal of any type (including extracted notes) may join two
@@ -252,6 +255,9 @@ class ProcessingConfig(BaseModel):
     domain_blocklist: List[str] = Field(default_factory=list)
     favicon_blocklist: List[str] = Field(default_factory=list)
     peeringdb_asn_exclusions: List[int] = Field(default_factory=list)
+    # Anycast services run by many unrelated networks (AS112): never read as
+    # siblings in notes or aka. IANA special-purpose ASNs are always ignored
+    shared_asns: List[int] = Field(default_factory=lambda: [112])
 
 
 class OutputConfig(BaseModel):

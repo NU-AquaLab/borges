@@ -197,3 +197,177 @@ def test_peeringdb_organization_corroborates_a_bridge():
         consolidator.consolidate_groups()
         blocked = {r["group_id"] for r in consolidator.merge_guard_review}
         assert ("fav_pair" in blocked) is not corroborate
+
+
+def _orgs_network(layout, groups):
+    """WHOIS organizations from ``{org_id: asns}`` plus analysis groups."""
+    net = ASNetwork()
+    for org_id, asns in layout.items():
+        for asn in asns:
+            net.add_as(AutonomousSystem(asn=asn, org_id=org_id, name=f"AS{asn}"))
+        net.organizations[org_id] = Organization(
+            org_id=org_id, name=org_id, asns=sorted(asns)
+        )
+    net.network_groups = groups
+    return net
+
+
+def _consolidate(layout, groups, enabled):
+    consolidator = NetworkGroupConsolidator(
+        _orgs_network(layout, groups), merge_guard=MergeGuardConfig(enabled=enabled)
+    )
+    result = consolidator.consolidate_groups()
+    return {frozenset(g["asns"]) for g in result}, consolidator.merge_guard_review
+
+
+TWO_ORGS = {"ORG-A": list(range(1, 13)), "ORG-B": list(range(21, 33)), "ORG-C": [41]}
+
+
+@pytest.mark.parametrize("signal", ["llm_detected", "regex_detected"])
+def test_one_note_joins_everything_without_guard(signal):
+    """Transitive closure: one 3-ASN note joins two 12-ASN organizations."""
+    note = group("note_41", signal, [41, 1, 21], "notes of AS41")
+    partition, review = _consolidate(TWO_ORGS, [note], enabled=False)
+    assert frozenset([41, *TWO_ORGS["ORG-A"], *TWO_ORGS["ORG-B"]]) in partition
+    assert not review
+
+
+def test_regex_only_note_cannot_join_established_orgs():
+    """F2: ASNs only the regex found are a weak signal."""
+    note = group("regex_relationship_41", "regex_detected", [41, 1, 21])
+    partition, review = _consolidate(TWO_ORGS, [note], enabled=True)
+    assert not together(partition, [1, 21])
+    [record] = review
+    assert record["decision"] == "blocked_bridge"
+    assert record["reason"] == (
+        "single unverified signal joining established organizations"
+    )
+
+
+def test_regex_only_note_still_attaches_a_lone_asn():
+    note = group("regex_relationship_41", "regex_detected", [41, 1])
+    partition, review = _consolidate(TWO_ORGS, [note], enabled=True)
+    assert together(partition, [41, *TWO_ORGS["ORG-A"]])
+    assert not review
+
+
+KACST_UDEL = {
+    "ORG-KA17-RIPE": [8895, 20759, 208520, 210859, 211764],
+    "UNIVER-19-Z-ARIN": [2, 34],
+}
+
+
+@pytest.mark.parametrize(
+    "signal, merged", [("regex_detected", False), ("llm_detected", True)]
+)
+def test_kacst_and_delaware(signal, merged):
+    """AS211764's "PEER-AS1&AS2" (fixed at extraction by F1), as a group.
+
+    As a regex-only group the guard stops it. As an LLM group it still merges:
+    the large-organization rule needs 10 ASNs on both sides (gap G1, left to
+    the maintainer).
+    """
+    note = group("note_211764", signal, [211764, 2], "notes of AS211764")
+    partition, _ = _consolidate(KACST_UDEL, [note], enabled=True)
+    assert together(partition, [8895, 34]) is merged
+
+
+def test_lookup_service_favicon_is_rejected():
+    """G2: a bgp.tools favicon on personal networks' sites (the "Vedege SAS" case)."""
+    layout = {f"ORG-{asn}": [asn] for asn in (200676, 216072, 216073, 213020)}
+    net = _orgs_network(layout, [])
+    sites = {
+        200676: "https://as200676.net",
+        216072: "https://x.bgp.tools",
+        216073: "https://y.bgp.tools",
+        213020: "https://t-w.dev",
+    }
+    for asn, site in sites.items():
+        net.as_to_website[asn] = site
+    net.network_groups = [
+        group("favicon_c150dd61", "favicon_match", sorted(sites), "c150dd61")
+    ]
+    consolidator = NetworkGroupConsolidator(
+        net, merge_guard=MergeGuardConfig(enabled=True)
+    )
+    partition = {frozenset(g["asns"]) for g in consolidator.consolidate_groups()}
+    assert all(len(g) == 1 for g in partition)
+    [record] = consolidator.merge_guard_review
+    assert record["decision"] == "rejected"
+    assert record["third_party"] == [216072, 216073]
+    assert record["dropped"] == sorted(sites)
+
+
+def test_peeringdb_pass_is_transitive():
+    """B1: a PeeringDB organization touching two merge clusters joins them.
+
+    Processed in the order P1 (g0, g3), P2 (g1, g2), P3 (g2, g3): P3 used to be
+    merged into the first cluster only, so g2 came out twice.
+    """
+    net = ASNetwork()
+    for pdb_org, asns in {"P1": [10, 40], "P2": [20, 30], "P3": [31, 41]}.items():
+        for asn in asns:
+            net.as_to_peeringdb_org[asn] = pdb_org
+            net.peeringdb_org_to_as[pdb_org].add(asn)
+    groups = [
+        {
+            "group_id": [f"g{i}"],
+            "group_name": [f"g{i}"],
+            "asns": asns,
+            "asn_details": [],
+            "sources": ["whois"],
+        }
+        for i, asns in enumerate([[10], [20], [30, 31], [40, 41]])
+    ]
+    merged = NetworkGroupConsolidator(net)._merge_peeringdb_organizations(groups)
+    assert [sorted(g["asns"]) for g in merged] == [[10, 20, 30, 31, 40, 41]]
+
+
+def test_website_group_ids_are_stable():
+    """Website group ids do not depend on the process (hash() is salted)."""
+    import hashlib
+
+    from borges.pipeline.stages import NetworkGroupConsolidationStage
+
+    net = ASNetwork()
+    net.website_to_as["https://example.net"] = {64511, 3356}
+    NetworkGroupConsolidationStage(
+        "network_consolidation", {"processing": {}}
+    )._create_website_network_groups(net)
+    [website_group] = net.network_groups
+    digest = hashlib.sha256(b"https://example.net").hexdigest()[:16]
+    assert website_group.group_id == f"website_{digest}"
+
+
+def test_replay_drops_notes_of_blocklisted_sources():
+    """B5: scripts/evaluate_merge_guard.py honors asn_blocklist like a new run."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parent.parent / "scripts" / "evaluate_merge_guard.py"
+    spec = importlib.util.spec_from_file_location("evaluate_merge_guard", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+
+    net = _orgs_network({"ORG-CHERRY": [216444, 59642], "ORG-LUMEN": [3356]}, [])
+    blocked = {216444}
+    notes = group("llm_relationship_216444", "llm_detected", [216444, 60068, 3356])
+    regex = group("regex_relationship_216444", "regex_detected", [216444, 3356])
+    whois = group("llm_relationship_216444", "llm_detected", [216444, 59642])
+    other = group("llm_relationship_3356", "llm_detected", [3356, 3549])
+    assert script._notes_group_of_blocked_source(notes, net, blocked)
+    assert script._notes_group_of_blocked_source(regex, net, blocked)
+    assert not script._notes_group_of_blocked_source(whois, net, blocked)
+    assert not script._notes_group_of_blocked_source(other, net, blocked)
+
+
+def test_llm_and_regex_groups_do_not_corroborate_each_other():
+    """Both come from notes text: one is not a second signal for the other."""
+    groups = [
+        group("llm_relationship_7", "llm_detected", [1, 2, 21], "notes of AS1"),
+        group("regex_relationship_7", "regex_detected", [3, 22], "notes of AS3"),
+    ]
+    partition, review = _consolidate(TWO_ORGS, groups, enabled=True)
+    assert not together(partition, [1, 21])
+    blocked = {r["group_id"] for r in review if r["decision"] == "blocked_bridge"}
+    assert blocked == {"llm_relationship_7", "regex_relationship_7"}

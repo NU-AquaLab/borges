@@ -57,6 +57,7 @@ These are the main settings in `config.yaml`. [LLM backends](local-llm.md#settin
 | `scraping.*.delay_between_requests` | `0` s | Minimum time between request starts, across all workers |
 | `scraping.*.failure_cache_max_age_days` | `7` | How long [failed lookups](#failed-lookups) are remembered |
 | `peeringdb_asn_exclusions`, blocklists | see file | Links known to join unrelated organizations |
+| `processing.shared_asns` | `[112]` | Anycast-service ASNs never read as siblings from notes; IANA special-purpose ASNs are always ignored |
 | `processing.merge_guard.enabled` | `false` | Blocks links that would merge unrelated organizations ([evaluation](merge-guard-evaluation.md)) |
 
 ### Failed lookups
