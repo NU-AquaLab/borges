@@ -241,10 +241,33 @@ class MergeGuardConfig(BaseModel):
     ]  # fmt: skip
 
 
+class NotesTransitContextConfig(BaseModel):
+    """Drop regex-only notes ASNs that are written as transit providers or peers.
+
+    Applies to ASNs that the regex finds in PeeringDB ``notes``/``aka`` and the
+    LLM does not report. Phrases are case-insensitive regular expressions; see
+    ``borges.analyzers.notes_context``.
+    """
+
+    enabled: bool = True
+    phrases: List[str] = [
+        r"\bup-?streams?\b(?!\s+(?:for|to)\b)",
+        r"\btransit (?:providers?|suppliers?|carriers?|from)\b",
+        r"\b(?:receives?|receiving|buys?|buying|purchases?|gets?|donates?|donating)"
+        r" (?:ip )?transit\b",
+        r"\bfull (?:bgp |routing |internet )?(?:tables?|routes?|feeds?)\b",
+        r"^\s*(?:mp-)?(?:import|export):",
+    ]
+    header_phrases: List[str] = [r"\bpeering with\b", r"\bpeers with\b"]
+
+
 class ProcessingConfig(BaseModel):
     """Data processing configuration."""
 
     merge_guard: MergeGuardConfig = Field(default_factory=MergeGuardConfig)
+    notes_transit_context: NotesTransitContextConfig = Field(
+        default_factory=NotesTransitContextConfig
+    )
 
     batch_size: int = 1000
     llm_batch_size: int = 10

@@ -102,6 +102,22 @@ processing:
   shared_asns:
     - 112      # AS112 project (RFC 7534): reverse DNS sink hosted by many IXPs and ISPs
 
+  # ASNs that only the regex finds in notes/aka (the LLM did not report them) are
+  # dropped when every mention is about transit or peering: a sentence with one of
+  # `phrases`, or a list under a header line ("Peering with:", "Our upstreams:")
+  # with one of `phrases` or `header_phrases`. Case-insensitive regular expressions.
+  notes_transit_context:
+    enabled: true
+    phrases:
+      - '\bup-?streams?\b(?!\s+(?:for|to)\b)'     # "our upstreams", not "upstream for our group ASNs"
+      - '\btransit (?:providers?|suppliers?|carriers?|from)\b'
+      - '\b(?:receives?|receiving|buys?|buying|purchases?|gets?|donates?|donating) (?:ip )?transit\b'
+      - '\bfull (?:bgp |routing |internet )?(?:tables?|routes?|feeds?)\b'
+      - '^\s*(?:mp-)?(?:import|export):'          # RPSL policy pasted into notes
+    header_phrases:
+      - '\bpeering with\b'
+      - '\bpeers with\b'
+
   # Guard against false merges in consolidation (see CHANGELOG). Off by default:
   # enabling it changes results. Decisions go to data/output/merge_guard_review_*.json
   merge_guard:

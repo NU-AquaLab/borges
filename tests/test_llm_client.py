@@ -311,7 +311,7 @@ PEERINGDB = pd.DataFrame(
     [
         {"asn": 64496, "notes": "We also operate AS1500", "aka": None},
         {"asn": 64497, "notes": "BROKEN AS1501", "aka": None},
-        {"asn": 64498, "notes": "Upstream: AS1502", "aka": None},
+        {"asn": 64498, "notes": "See AS1502 for peering", "aka": None},
         {"asn": 64499, "notes": "No numbers here", "aka": None},
     ]
 )
@@ -392,7 +392,7 @@ class TestAnswerShapes:
         try:
             use_llm(base_url=fake.url)
             relationship = ASRelationshipAnalyzer().analyze_as(
-                64496, "Transit from AS1500 and AS1501.", ""
+                64496, "Also operating AS1500 and AS1501.", ""
             )
         finally:
             fake.close()
@@ -410,7 +410,7 @@ NOTES_PROVENANCE = [
         "Peering with:\nDatacamp Limited AS60068;\nLumen technologies inc. AS3356.",
         [],
         [],
-        [3356, 60068],
+        [],
     ),
     (
         141676,
@@ -418,7 +418,24 @@ NOTES_PROVENANCE = [
         "- Infinivan (AS135607)",
         [],
         [],
-        [9299, 135607],
+        [],
+    ),
+    (
+        30132,
+        "Welcome to F-Root. This ASN is used for peering with you. "
+        "F-Root prefixes will always be sourced from AS3557.",
+        [],
+        [],
+        [3557],
+    ),
+    (
+        4589,
+        "AS4589 has been acquired by GTT Communications and is no longer directly "
+        "peering.\n\nPlease visit the GTT / AS3257 PeeringDB entry for peering "
+        "information",
+        [],
+        [],
+        [3257],
     ),
     (
         4589,
@@ -451,7 +468,11 @@ NOTES_PROVENANCE = [
 def test_regex_matches_are_kept_apart_from_the_llm_answer(
     use_llm, source, notes, answer, llm, regex_only
 ):
-    """F2: the regex no longer turns an upstream list into LLM-detected siblings."""
+    """F2: the regex no longer turns an upstream list into LLM-detected siblings.
+
+    Regex-only ASNs that the notes name as upstreams or peers are dropped
+    (``processing.notes_transit_context``); other regex-only ASNs are kept.
+    """
     use_llm()
     relationship = ASRelationshipAnalyzer()._relationship_from_response(
         source, notes, "", SimpleNamespace(content=json.dumps({"ASs": answer}))
@@ -469,6 +490,33 @@ def test_regex_matches_are_kept_apart_from_the_llm_answer(
     if regex_only:
         expected["regex_detected"] = sorted([source] + regex_only)
     assert groups == expected
+
+
+CHERRY_SERVERS = (
+    216444,
+    "Peering with:\nDatacamp Limited AS60068;\nLumen technologies inc. AS3356.",
+)
+
+
+def test_transit_context_filter_can_be_turned_off(use_llm):
+    use_llm()
+    config_module.get_config().processing.notes_transit_context.enabled = False
+    source, notes = CHERRY_SERVERS
+    relationship = ASRelationshipAnalyzer()._relationship_from_response(
+        source, notes, "", SimpleNamespace(content=json.dumps({"ASs": []}))
+    )
+    assert relationship.regex_only_asns == [3356, 60068]
+
+
+def test_transit_context_filter_leaves_the_llm_answer_alone(use_llm):
+    use_llm()
+    source, notes = CHERRY_SERVERS
+    relationship = ASRelationshipAnalyzer()._relationship_from_response(
+        source, notes, "", SimpleNamespace(content=json.dumps({"ASs": [3356]}))
+    )
+    assert relationship.llm_asns == [3356]
+    assert relationship.regex_only_asns == []
+    assert relationship.related_asns == [3356]
 
 
 def workers_ai_error(code: int, message: str):
