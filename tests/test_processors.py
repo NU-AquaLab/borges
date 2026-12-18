@@ -147,8 +147,6 @@ class TestASNProcessor:
         assert result == [100, 200, 300, 400, 500]
 
 
-# Verbatim excerpts of PeeringDB notes from the 2025-09-29 run:
-# (source ASN, text, what the LLM answered, ASNs that may be extracted)
 NOTES_WITHOUT_SIBLINGS = [
     (
         211764,

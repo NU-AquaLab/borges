@@ -94,7 +94,6 @@ def _notes_group_of_blocked_source(group, as_network, blocklist) -> bool:
         return False
     source = int(match.group(1))
     whois_org = as_network.organizations.get(as_network.as_to_org.get(source))
-    # WHOIS relationships of older runs: same ASNs as the source's organization
     return not (whois_org and set(whois_org.asns) == set(group.asns))
 
 

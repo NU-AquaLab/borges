@@ -26,7 +26,6 @@ FAVICONS = {
         "These sites belong to the same company, Delta.",
     ),
     b"icon-solo": ([(64505, "solo-one.com")], "same brand"),
-    # Explicit rejections that mention "same organization"
     b"icon-echo": (
         [(64506, "echo-one.com"), (64507, "echo-two.com")],
         "**REJECT — NOT THE SAME ORGANIZATION**\n\n**Reasoning:** generic icon.",
@@ -96,8 +95,6 @@ def step3_prompts(server):
 class TestFaviconAnalysisStage:
     def test_groups(self, use_llm, server):
         groups = run_stage(1, use_llm)
-        # beta: the model said no; gamma: the request failed; solo: one ASN
-        # only; echo and foxtrot: rejected in words or by the verdict line
         assert groups == {(64496, 64497), (64502, 64503, 64504)}
 
     def test_sequential_requests_keep_order(self, use_llm, server):
@@ -162,8 +159,6 @@ class TestFaviconBatch:
         assert [a.model_dump() for a in batched] == [a.model_dump() for a in single]
 
 
-# Vision answers and whether they accept the favicon group (F3). The first one
-# is verbatim from the cached qwen3-vl answers of the 2026-11-04 run
 VERDICTS = [
     (
         "**REJECT — NOT THE SAME ORGANIZATION**\n\n**Reasoning:** The favicon is "
@@ -180,11 +175,9 @@ VERDICTS = [
     ("Analysis... VERDICT: SAME ... on reflection:\nVERDICT: DIFFERENT", False),
     ("Default icon.\nVERDICT: DIFFERENT\nCorrection:\n**VERDICT: SAME**", True),
     ("verdict: same", True),
-    # No verdict line: the old phrases, minus company names and bare "related"
     ("These sites belong to the same company, Delta.", True),
     ("Claro telecom", False),
     ("The sites are related.", False),
-    # Rejection wording negated in the same clause (cached qwen3-vl answers)
     (
         "- ✅ **Not one of the rejected icons** — It does not match any of the "
         'listed "common defaults".\n**Final Decision: Grouped.** Both are the '

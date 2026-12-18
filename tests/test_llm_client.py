@@ -46,8 +46,6 @@ def default_answer(prompt: str):
         return None
     if "FAVICON" in prompt:
         return "Claro telecom"
-    # AS64500 is in scripts/check_llm_backend.py's rows (documentation ASNs,
-    # which the extraction itself rejects); AS1500 in the rows below
     if "AS1500" in prompt or "AS64500" in prompt:
         # 99999 is not in the text: the validator must drop it
         return '<think>sibling?</think>{"ASs": [1500, 99999]}'
@@ -327,7 +325,6 @@ class TestAnalyzers:
         relationships = analyzer.analyze_dataframe(PEERINGDB)
 
         by_asn = {r.source_asn: r.related_asns for r in relationships}
-        # 99999 was hallucinated; 1501 failed; 1502 comes from the regex
         assert by_asn == {64496: [1500], 64498: [1502]}
         # rows without an ASN reference never reach the LLM
         assert len(server.requests) == 3
@@ -402,14 +399,11 @@ class TestAnswerShapes:
         assert relationship.error is None
         # the regex adds the ASNs in the text whatever the model said
         assert sorted(relationship.related_asns) == [1500, 1501]
-        # ... and the relationship records which ones the model reported
         model_said = [1500, 1501] if reply.startswith("[") else []
         assert relationship.llm_asns == model_said
         assert relationship.regex_only_asns == sorted({1500, 1501} - set(model_said))
 
 
-# Verbatim excerpts of PeeringDB notes from the 2025-09-29 run, the model's
-# answer, and the expected ASNs of the llm_detected and regex_detected groups
 NOTES_PROVENANCE = [
     (
         216444,
