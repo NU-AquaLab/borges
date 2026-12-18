@@ -84,7 +84,7 @@ Results in the paper, on the July 2024 PeeringDB and AS2Org snapshots:
 
 - Past runs cannot be reproduced exactly, because nobody archives the websites listed in PeeringDB. Keep your inputs and outputs.
 - Errors and gaps in PeeringDB carry over to the mapping.
-- One favicon or website shared by unrelated networks can merge them. The optional [merge guard](https://nu-aqualab.github.io/borges/merge-guard-evaluation/) prevents most of these merges.
+- One favicon or website shared by unrelated networks can merge them. The [merge guard](https://nu-aqualab.github.io/borges/merge-guard-evaluation/), on by default, prevents most of these merges.
 
 The [full list](https://nu-aqualab.github.io/borges/methodology/#known-limitations) has examples.
 

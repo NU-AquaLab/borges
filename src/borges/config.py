@@ -201,10 +201,13 @@ class ScrapingConfig(BaseModel):
 class MergeGuardConfig(BaseModel):
     """Guard against false merges in network consolidation.
 
-    Off by default: enabling it changes which ASes are grouped together.
+    On by default; see ``docs/merge-guard-evaluation.md``. With
+    ``trim_to_source``, a notes group that the large-organization rule stops
+    keeps the organizations its source ASN may join (its own and those below
+    ``large_org_size``) instead of being dropped whole.
     """
 
-    enabled: bool = False
+    enabled: bool = True
     weak_signals: List[str] = [
         "favicon_match", "website", "redirect_target", "regex_detected",
     ]  # fmt: skip
@@ -218,6 +221,7 @@ class MergeGuardConfig(BaseModel):
     # often list upstream providers; websites and favicons that passed the
     # brand check are left to the rules above
     large_org_signals: List[str] = ["llm_detected"]
+    trim_to_source: bool = True
     # Ignore single-ASN PeeringDB ties where WHOIS disagrees (AS4004 pattern).
     # Off: on the 2025-09-29 run it blocks ~4x more real merges than false ones
     peeringdb_tie_guard: bool = False
