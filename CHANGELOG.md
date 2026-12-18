@@ -21,6 +21,9 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
 
 ### Changed
 
+- Documentation: new page `docs/consolidation-investigation.md` records the audit of
+  false merges in consolidation: the Orange chain, the root causes, what was changed,
+  what was tried and rejected, and what is still open.
 - Shorter README and documentation site. Each fact now has one page: the new
   `docs/reference.md` holds stages, commands, settings and output files, and
   `docs/local-llm.md` covers every LLM backend. Three errors are fixed: the mapping is

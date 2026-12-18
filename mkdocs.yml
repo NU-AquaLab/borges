@@ -15,6 +15,7 @@ nav:
   - Evaluations:
       - Open-weight models: open-weight-evaluation.md
       - Merge guard: merge-guard-evaluation.md
+      - False merges investigation: consolidation-investigation.md
   - Development: development.md
 
 theme:
