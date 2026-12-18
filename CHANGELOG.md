@@ -90,6 +90,19 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
 
 ### Changed (results)
 
+- The transit-context filter (`processing.notes_transit_context`) now also drops ASNs
+  that the LLM reports, not only those found by the regex alone. A note that lists
+  "Upstream transit providers" made the model report the upstreams as siblings: in a
+  full run of 2026-12-18 the note of AS274294 (Cable Vision Majes) joined Lumen AS3356,
+  Telefónica del Perú AS6147 and Fiberlux AS262253. Replay of that run's consolidation,
+  merge guard on: 28 of 1,126 LLM-reported pairs are dropped; 24 cross WHOIS
+  organizations, of which 21 are upstreams or RPSL lines and 3 are true (AllPoints
+  Fibre, which stays one group through its PeeringDB and WHOIS organizations). Groups go
+  from 97,393 to 97,412 and groups spanning 10 or more WHOIS organizations from 12 to
+  11. Examples: "Level 3 Parent" 138 ASNs / 6 organizations becomes 134 / 3; "WIMAXNET"
+  24 / 12 becomes Ufinet Brasil 15 / 7 and Algar 6 / 2; "EDGOO NETWORKS" 16 becomes
+  EDGOO 8 and HostRoyale 8. The 2025-09-29 run was not replayed with this change. See
+  `docs/consolidation-investigation.md`.
 - The merge guard (`processing.merge_guard`) is now **on by default**. Set
   `enabled: false` to reproduce the published 2025-09-29 mappings. New setting
   `merge_guard.trim_to_source` (on): when the large-organization rule stops a notes
@@ -194,7 +207,7 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
   "full BGP table", RPSL `import:`/`export:` lines), or in a list under a header line
   with such a phrase or "peering with" ("Peering with:", "Please see our upstreams'
   PeeringDB pages:"). Phrases are regular expressions in `config.yaml`; no ASN is
-  listed. ASNs the LLM reports are never dropped. Bare "transit", "peering via" and
+  listed. ASNs the LLM reports were not dropped at first (see the entry above). Bare "transit", "peering via" and
   "peer with" are not phrases: notes of true siblings use them ("AS9156 is the transit
   AS", "Peerings via AS16265", "Please peer with AS34854 instead"). Offline replay of
   the preserved 2025-09-29 run, merge guard off: 27 regex-only pairs in 13 of the 190

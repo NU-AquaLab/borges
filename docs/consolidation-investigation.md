@@ -164,6 +164,7 @@ Two observations that rule out simple filters:
 | The favicon prompt ends with `VERDICT: SAME` or `VERDICT: DIFFERENT` and the verdict is parsed; answers without a verdict go through a negation-aware check | #22 | Rejections are no longer accepted |
 | Lookup-service websites (`bgp.tools`, `rdap.*`) are dropped from favicon groups under the guard | #22 | "Vedege SAS", 8 unrelated personal ASNs, falls apart |
 | `processing.notes_transit_context`: a regex-only ASN is dropped when its sentence says it is a transit provider, or its list is headed "peering with" | #25 | 27 pairs removed, 25 across organizations, all 25 read by hand and correct; no cross-organization sibling lost. "Netnod AB" 61 / 21 → 30 / 8; BBIX and PLDT separate |
+| The transit-context filter also applies to ASNs the LLM reports | this page | Measured on a full run of 2026-12-18 (qwen3:8b): 28 of 1,126 LLM-reported pairs dropped, 24 across organizations; 21 of those are upstreams or RPSL lines, 3 are true (AllPoints Fibre) and stay joined by their PeeringDB and WHOIS organizations. 8 groups split, among them Lumen from Telefónica del Perú. See [Upstreams the LLM reports as siblings](#upstreams-the-llm-reports-as-siblings) |
 | A favicon shared by websites on two or more registrable domains with the same name (`sewan.be`, `sewan.fr`, `sewan.nl`) is accepted without asking the vision model | this page | 17 more favicon groups kept, all true brands; no labeled false group accepted. See [The favicon verdict prompt, measured](#the-favicon-verdict-prompt-measured) |
 | Merge guard on by default, with `trim_to_source` | #26 | No group spans 20 or more organizations; see [Merge guard evaluation](merge-guard-evaluation.md) |
 | Consolidation computed once per stage, with the hot paths rewritten | #23 | Stage time 3.85 s → 0.84 s (guard off), 4.60 s → 1.05 s (guard on); output byte-identical |
@@ -178,7 +179,6 @@ Two observations that rule out simple filters:
 | Removing the regular expression (LLM answer only) | Fixes KACST, Quad9/PCH/Netnod and PLDT, but loses every true regex-only link. With a weaker model the loss is large: in the 2026-11-04 run Deutsche Telekom drops from 57 ASNs to 18 because the model returned 2 of the 12 subsidiaries AS3320 lists |
 | A blocklist of frequently named ASNs | Measured at every threshold. At the best one it removes 34 links: 4 correct, about 29 true siblings |
 | Filtering on single words ("transit", "upstream", "peer") | They appear in notes of true siblings; see above |
-| Applying the transit-context phrases to LLM-reported ASNs too | Separates Xfiber and WIMAXNET but loses 3 true links |
 | Requiring that two networks name each other, or that the link fit a structural pattern | Not adopted: most true sibling mentions are one-directional, so it would drop real siblings. Not measured |
 | Removing the large-organization rule of the merge guard | Leaves only 2 labeled sibling pairs apart, but Level3 and Orange merge again in both August replays |
 | `peeringdb_tie_guard` for the AS4004 pattern | Blocks about four times more real merges than false ones; stays off, and the AS4004 exclusion stays |
@@ -256,11 +256,70 @@ Stability: the 229 labeled groups were asked a second time with an empty cache a
 run's settings (temperature 0, seed 0, four requests at a time). All 229 answers were
 identical, word for word. Other models, settings or Ollama versions were not tested.
 
+## Upstreams the LLM reports as siblings
+
+The transit-context filter first applied only to ASNs that the regular expression found
+and the LLM did not report. On the 2025-09-29 run, applying it to the LLM's answer as
+well separated Xfiber and WIMAXNET but dropped 3 true links, so it was left out.
+
+A full run on 2026-12-18 (PeeringDB of 2026-12-17, `qwen3:8b`) showed the cost of that
+choice. The note of AS274294 (Cable Vision Majes) reads:
+
+```text
+Upstream transit providers (IPv4 + IPv6):
+- Cirion / Lumen - AS3356
+- Fiberlux - AS262253
+- Movistar / Integratel Peru - AS6147
+```
+
+The model reported all three as siblings, and Lumen, Telefónica del Perú and Fiberlux
+ended in one group. The filter now applies to every ASN read from a note. Replaying the
+consolidation of that run, with the merge guard on:
+
+| | Before | After |
+|---|---|---|
+| LLM-reported pairs | 1,126 | 1,098 |
+| Groups | 97,393 | 97,412 |
+| Groups spanning 10 or more WHOIS organizations | 12 | 11 |
+
+The 28 dropped pairs come from 15 notes. 4 are inside one WHOIS organization and change
+nothing. Of the 24 across organizations, read one by one:
+
+- 21 are upstreams, transit providers or RPSL `export:` lines: Cable Vision Majes
+  (Lumen, Telefónica del Perú, Fiberlux), Prodware (Adista, Eurofiber), HostRoyale
+  (EDGOO), IT Prosteer (Wnet, UARNet, Servisnet), World Connections (Ufinet), Akamind
+  (OVH), Falcao Net (TELY, LinkNet), WIMAXNET (Algar, Ufinet Brasil, Link Brasil),
+  CDmon (Colt, GTT) and KATNET (three upstreams).
+- 3 are true: AllPoints Fibre writes that AS198440, AS208189 and AS208687 will "use
+  AS5482 as their sole upstream peer". The four stay in one group because PeeringDB and
+  WHOIS already place them in the same organizations.
+
+Eight groups split:
+
+| Before | After |
+|---|---|
+| Level 3 Parent, 138 ASNs / 6 organizations | Level 3 Parent 134 / 3, Integratel Perú 2, Econocable Media 1, Cable Vision Majes 1 |
+| WIMAXNET, 24 / 12 | Ufinet Brasil 15 / 7, Algar Telecom 6 / 2 and three single ASNs |
+| WAYCOM, 24 / 6 | Eurofiber France 17 / 3, WAYCOM 6 / 2, Prodware 1 |
+| TELY, 20 / 5 | DB3 18 / 3, TELY 1, LinkNet 1 |
+| EDGOO Networks, 16 / 2 | EDGOO 8, HostRoyale 8 |
+| LLC EKSINTECH, 16 / 5 | Load.me 11 / 2, EKSINTECH 3, IT Prosteer 1, Servisnet 1 |
+| LAKENETWORKS, 12 / 8 | two groups of 5 and two single ASNs |
+| OVH, 11 / 6 | Akamind 7 / 4, OVH 4 / 2 |
+
+Not measured: the 2025-09-29 run was not replayed with this change, and the 3 true
+links reported lost there were not identified again. A true sibling that a note names
+only in a transit sentence, and that no other evidence joins, is lost.
+
 ## What is still wrong or unverified
 
 - **False links that remain with the guard off:** QIX ("provide connectivity to") still
-  joins PCH, Netnod and RIPE NCC; iFog; RTIX and Megaport; Xfiber and WIMAXNET, where the
-  LLM itself reported ASNs from RPSL lines. With the guard on, QIX and iFog separate.
+  joins PCH, Netnod and RIPE NCC; iFog; RTIX and Megaport. With the guard on, QIX and
+  iFog separate.
+- **Transit mentions the phrases do not cover.** In the 2026-12-18 run two notes keep a
+  false link after the filter: "our hosting provider AS29802 originates ... for us"
+  (Akamind) and "GIGA+ (AS61832 and AS28598) as backup", which follows a semicolon
+  after "Upstreams: ..." and so counts as another sentence (Falcao Net).
 - **True siblings the guard separates:** of 275 hand-labeled sibling pairs, 8 end up
   apart, among them Deutsche Telekom from Hrvatski Telekom and Magyar Telekom, Astound
   from Wave, and GTT from Vtesse. Each is one note joining two large organizations, the

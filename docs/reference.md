@@ -58,7 +58,7 @@ These are the main settings in `config.yaml`. [LLM backends](local-llm.md#settin
 | `scraping.*.failure_cache_max_age_days` | `7` | How long [failed lookups](#failed-lookups) are remembered |
 | `peeringdb_asn_exclusions`, blocklists | see file | Links known to join unrelated organizations |
 | `processing.shared_asns` | `[112]` | Anycast-service ASNs never read as siblings from notes; IANA special-purpose ASNs are always ignored |
-| `processing.notes_transit_context.enabled` | `true` | Drops ASNs that only the regex finds in notes when every mention is about transit or peering; phrases in `config.yaml` |
+| `processing.notes_transit_context.enabled` | `true` | Drops ASNs read from notes (reported by the LLM or found only by the regex) when every mention is about transit or peering; phrases in `config.yaml` |
 | `processing.merge_guard.enabled` | `true` | Blocks links that would merge unrelated organizations; `false` reproduces the published 2025-09-29 mappings ([evaluation](merge-guard-evaluation.md)) |
 
 ### Failed lookups

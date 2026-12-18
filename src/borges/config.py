@@ -246,11 +246,11 @@ class MergeGuardConfig(BaseModel):
 
 
 class NotesTransitContextConfig(BaseModel):
-    """Drop regex-only notes ASNs that are written as transit providers or peers.
+    """Drop notes ASNs that are written only as transit providers or peers.
 
-    Applies to ASNs that the regex finds in PeeringDB ``notes``/``aka`` and the
-    LLM does not report. Phrases are case-insensitive regular expressions; see
-    ``borges.analyzers.notes_context``.
+    Applies to every ASN read from PeeringDB ``notes``/``aka``, whether the LLM
+    reported it or only the regex found it. Phrases are case-insensitive regular
+    expressions; see ``borges.analyzers.notes_context``.
     """
 
     enabled: bool = True

@@ -186,9 +186,9 @@ class ASRelationshipAnalyzer:
         """Parse and validate the LLM answer, and add the regex matches.
 
         ``related_asns`` is the union of both; ``llm_asns`` and
-        ``regex_only_asns`` say where each ASN came from. Regex-only ASNs that the
-        notes name only as transit providers or peers are left out
-        (``processing.notes_transit_context``).
+        ``regex_only_asns`` say where each ASN came from. ASNs that the notes
+        name only as transit providers or peers are left out, whether the LLM
+        reported them or not (``processing.notes_transit_context``).
 
         Raises:
             OutputParserException: If the answer is not valid JSON
@@ -226,7 +226,9 @@ class ASRelationshipAnalyzer:
         ]
 
         from_llm = set(validated_llm_asns)
-        llm_asns = sorted(a for a in all_asns if a in from_llm)
+        llm_asns = self._outside_transit_context(
+            [a for a in all_asns if a in from_llm], notes, aka
+        )
         regex_only_asns = self._outside_transit_context(
             [a for a in all_asns if a not in from_llm], notes, aka
         )

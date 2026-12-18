@@ -508,15 +508,56 @@ def test_transit_context_filter_can_be_turned_off(use_llm):
     assert relationship.regex_only_asns == [3356, 60068]
 
 
-def test_transit_context_filter_leaves_the_llm_answer_alone(use_llm):
+def test_transit_context_filter_applies_to_the_llm_answer(use_llm):
     use_llm()
     source, notes = CHERRY_SERVERS
     relationship = ASRelationshipAnalyzer()._relationship_from_response(
         source, notes, "", SimpleNamespace(content=json.dumps({"ASs": [3356]}))
     )
-    assert relationship.llm_asns == [3356]
+    assert relationship.llm_asns == []
     assert relationship.regex_only_asns == []
-    assert relationship.related_asns == [3356]
+    assert relationship.related_asns == []
+
+
+CABLE_VISION_MAJES = (
+    274294,
+    "Regional cable/FTTH ISP in Arequipa, Peru.\n\n"
+    "Upstream transit providers (IPv4 + IPv6):\n"
+    "- Cirion / Lumen - AS3356\n"
+    "- Fiberlux - AS262253\n"
+    "- Movistar / Integratel Peru - AS6147\n\n"
+    "Peering policy: Open.",
+)
+
+
+def test_upstreams_the_llm_reports_as_siblings_are_dropped(use_llm):
+    use_llm()
+    source, notes = CABLE_VISION_MAJES
+    answer = {"ASs": [3356, 262253, 6147]}
+    relationship = ASRelationshipAnalyzer()._relationship_from_response(
+        source, notes, "", SimpleNamespace(content=json.dumps(answer))
+    )
+    assert relationship.related_asns == []
+
+
+def test_llm_answer_is_kept_when_the_filter_is_off(use_llm):
+    use_llm()
+    config_module.get_config().processing.notes_transit_context.enabled = False
+    source, notes = CABLE_VISION_MAJES
+    answer = {"ASs": [3356, 262253, 6147]}
+    relationship = ASRelationshipAnalyzer()._relationship_from_response(
+        source, notes, "", SimpleNamespace(content=json.dumps(answer))
+    )
+    assert relationship.llm_asns == [3356, 6147, 262253]
+
+
+def test_llm_answer_outside_a_transit_context_is_kept(use_llm):
+    use_llm()
+    notes = "Upstreams: Colt (AS8220).\n" "Fly Conecta operates AS270585 and AS272193."
+    relationship = ASRelationshipAnalyzer()._relationship_from_response(
+        270585, notes, "", SimpleNamespace(content=json.dumps({"ASs": [8220, 272193]}))
+    )
+    assert relationship.llm_asns == [272193]
 
 
 def workers_ai_error(code: int, message: str):
