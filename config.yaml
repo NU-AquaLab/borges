@@ -102,7 +102,7 @@ processing:
   shared_asns:
     - 112      # AS112 project (RFC 7534): reverse DNS sink hosted by many IXPs and ISPs
 
-  # ASNs that only the regex finds in notes/aka (the LLM did not report them) are
+  # ASNs read from notes/aka (reported by the LLM or found only by the regex) are
   # dropped when every mention is about transit or peering: a sentence with one of
   # `phrases`, or a list under a header line ("Peering with:", "Our upstreams:")
   # with one of `phrases` or `header_phrases`. Case-insensitive regular expressions.
