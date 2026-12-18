@@ -8,9 +8,9 @@ the numbers can be reproduced and challenged.
 ## Why it exists
 
 `NetworkGroupConsolidator` merges every organization that a link touches, and merges
-chain. One wrong link anywhere in a chain therefore welds two companies together. Each
-case used to be fixed by hand: an ASN blocklist, a PeeringDB exclusion, or a favicon hash.
-Traced examples:
+chain. One wrong link anywhere in a chain therefore joins two companies. Each case used to
+be fixed by hand, with an ASN blocklist, a PeeringDB exclusion or a favicon hash. These
+are three traced examples:
 
 | Run | Result | Chain |
 |---|---|---|
@@ -37,7 +37,7 @@ unchanged; only how its output is merged is constrained.
 
 ## Method
 
-All runs are offline: no scraping and no LLM calls. `scripts/evaluate_merge_guard.py`
+All runs are offline, without scraping or LLM calls. `scripts/evaluate_merge_guard.py`
 replays `load_data` on a run's input snapshots, attaches the run's exported
 `network_groups`, and consolidates with the guard off or on. `--set key=value` overrides
 any `merge_guard` setting for threshold sweeps.
@@ -67,9 +67,9 @@ settings, so every change is inside the labeled groups.
 | **+ PeeringDB tie rule off (default)** | **598 / 2** | **2,788 / 34** |
 
 - **The notes rule (large organizations) is kept.** Measured with the tie rule on, removing it lets 4,735 wrong-merge pairs back in to recover 1,799 lost ones. It alone keeps Level3 and Orange apart in the August replays.
-- **Counting PeeringDB organizations as corroboration is a pure gain:** fewer lost merges, no new wrong ones.
+- **PeeringDB organizations count as corroboration.** This loses fewer merges and adds no wrong ones.
 - **The PeeringDB tie rule is off by default.** On the September run it costs 2,545 real pairs (for example Equinix, HP, Telefônica Brasil) to prevent 598 wrong ones (Vocus + Servers Australia, Lanet + Pitline). It no longer changes the August outcome.
-- **Looser thresholds don't help:** `brand_check_min_orgs` 5 or 10, and `established_org_size` 3 or 5, recover few real merges and let wrong ones back in.
+- **The thresholds stay strict.** Setting `brand_check_min_orgs` to 5 or 10, or `established_org_size` to 3 or 5, recovers few real merges and lets wrong ones back in.
 
 ## Results with the defaults
 
