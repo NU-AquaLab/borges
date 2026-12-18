@@ -21,6 +21,11 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
 
 ### Changed
 
+- Shorter README and documentation site. Each fact now has one page: the new
+  `docs/reference.md` holds stages, commands, settings and output files, and
+  `docs/local-llm.md` covers every LLM backend. Three errors are fixed: the mapping is
+  in `consolidated_groups_*`, not `network_groups_*`; `export_results` writes Parquet and
+  JSON, not CSV; and `borges report generate`, which is not implemented, is no longer listed.
 - OpenAI shuts down `gpt-4o-mini`, the paper's model, on 14 January 2027. The README
   and documentation say so and explain how to choose another model. The default model
   is still `gpt-4o-mini`.
