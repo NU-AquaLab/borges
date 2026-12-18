@@ -1,179 +1,139 @@
-# Running Borges on open-weight models
+# LLM backends
 
-Two stages call an LLM: `as_detection` (sibling ASNs in PeeringDB `notes` and
-`aka`) and `favicon_analysis` (a vision model names the brand behind a shared
-favicon). The paper used `gpt-4o-mini`, which OpenAI shuts down on 14 January
-2027. Borges also runs against any server that
-speaks the OpenAI chat completions API, so the same stages can run on a GPU you
-control, with a model whose weights are public and pinned.
+Two stages call an LLM. `as_detection` extracts sibling ASNs from PeeringDB `notes` and `aka`. `favicon_analysis` sends favicons to a vision model, which names the brand behind them. Both work with any server that speaks the OpenAI chat completions API.
 
-**Changing the model changes the results**: mappings made with another model
-are not the paper's. See [open-weight-evaluation.md](open-weight-evaluation.md) for how
-a full run with Qwen3 compares with the published artifacts.
+!!! warning "`gpt-4o-mini` shuts down on 14 January 2027"
+    It is the paper's model and the default. [OpenAI's deprecations page](https://developers.openai.com/api/docs/deprecations) recommends `gpt-6-luna` as the replacement, which has not been evaluated with Borges. Any other model gives mappings that differ from the paper's. A full run with Qwen3 8B agreed with `gpt-4o-mini` on 99.4% of sibling extractions ([evaluation](open-weight-evaluation.md)).
 
-## 1. Serve a model
+## Choose a backend
 
-[vLLM](https://docs.vllm.ai) is the recommended server for a GPU: it batches
-concurrent requests, and it can constrain decoding to a JSON schema. Example
-profiles live in `docs/llm-backends/`, each with the `vllm serve`
-command at the top:
+| Backend | Runs on | Cost | Command |
+|---|---|---|---|
+| OpenAI (default) | OpenAI's API | about US$3 per full run with `gpt-4o-mini` | `borges pipeline run` |
+| [Ollama](#ollama) | your GPU, 12 GB or more | free | `borges --llm ollama pipeline run` |
+| [vLLM](#vllm) | your GPU server, 24 GB or more | free | `borges --llm vllm-qwen3 pipeline run` |
+| [Cloudflare Workers AI](#cloudflare-workers-ai-no-gpu) | Cloudflare | free up to a daily quota | `borges --llm workers-ai pipeline run` |
 
-| Profile | Model | Hardware |
-|---|---|---|
-| `vllm-qwen3.yaml` | Qwen3-8B (dense) | one GPU with 24 GB or more |
-| `vllm-glm.yaml` | GLM-4.5-Air (106B MoE, 12B active) | 2 × 80 GB, or one in FP8 |
-| `vllm-kimi.yaml` | Kimi K2 Instruct (1T MoE, 32B active) | a node of 8 × 80 GB or more |
-| `ollama.yaml` | Qwen3-8B and Qwen3-VL on Ollama | a 12 GB GPU, including older ones ([evaluated](open-weight-evaluation.md)) |
-| `workers-ai.yaml` | GLM-4.7-Flash and Llama 4 Scout on Cloudflare Workers AI | none: hosted, see [below](#cloudflare-workers-ai-no-gpu) |
+Other servers with this API, such as SGLang, llama.cpp's `llama-server` and LM Studio, have no shipped profile. Set `base_url` and `model` yourself. Hosted providers also need `api_key: ${YOUR_KEY_VARIABLE}`, and none except OpenAI and Workers AI has been tested.
 
-Model names change quickly: check the current releases on Hugging Face and
-update `vllm serve` and `model` together.
+## Use a profile
 
-## 2. Point Borges at it
-
-The quickest way is `--llm`, which replaces `api.llm` with a profile for that
-command: a shipped one by name (`workers-ai`, `ollama`, `vllm-qwen3`, ...) or
-any YAML file with the same keys.
+A profile is a YAML file with the keys of `api.llm`. `--llm` replaces `api.llm` with a profile for one command. It takes the name of a [shipped profile](https://github.com/NU-AquaLab/borges/tree/main/docs/llm-backends) or the path of your own file:
 
 ```bash
-borges --llm vllm-qwen3 pipeline run
+borges --llm ollama pipeline run
 borges --llm my-server.yaml pipeline run
 ```
 
-`BORGES_LLM=workers-ai` in the environment does the same. To keep the settings
-in `config.yaml` instead, copy the whole profile into `api.llm`, not only
-`base_url` and `model`: `timeout`, `max_tokens` and `extra_body` matter too.
-The defaults (a 30 s timeout, for example) suit the OpenAI API, not every server:
+Before a full run, send a few real requests from a clone of the repository:
 
-```yaml
-api:
-  llm:
-    base_url: http://gpu-host:8000/v1
-    model: qwen3-8b              # the --served-model-name
-    vision_model: qwen3-vl-8b    # a vision model, or skip favicon_analysis
-    structured_output: true
-    seed: 0
-    max_concurrency: 32
-    extra_body:
-      chat_template_kwargs:
-        enable_thinking: false
-    cache_dir: ./data/raw/llm_cache
+```bash
+python scripts/check_llm_backend.py --llm ollama --vision
 ```
+
+The check fails only if the backend does not work. If the model finds other siblings than expected, the check prints a warning.
+
+To keep the settings in `config.yaml`, copy the whole profile into `api.llm`, not only `base_url` and `model`. The default `timeout` of 30 s, for example, suits the OpenAI API but not every server.
+
+## Choose a model
+
+Use `--model` for one command, or set `api.llm.model` in `config.yaml`:
+
+```bash
+borges --model NAME pipeline run
+```
+
+`favicon_analysis` uses the same model unless you set `api.llm.vision_model`. Set it only when the text model does not accept images, or skip that stage. Older `config.yaml` files may still contain `vision_model: gpt-4o-mini`. Delete that line or change it.
+
+If the provider does not serve the model, or the model rejects a setting such as `temperature: 0`, Borges stops at the first request and names the problem.
+
+## Settings
+
+These keys go under `api.llm`:
 
 | Setting | What it does |
 |---|---|
-| `base_url` | The server. `api_key` can stay unset: local servers ignore it. |
-| `structured_output` | Sends `as_detection`'s JSON schema as `response_format`, so the answer is always parseable. Small models break free-form JSON. |
-| `max_concurrency` | Requests in flight. 1 reproduces the paper's run; 16–64 keeps a GPU busy. |
-| `seed`, `temperature` | Keep `temperature: 0` and set a seed for repeatable answers. |
-| `extra_body` | Server-specific options sent as is, e.g. turning off Qwen3 or GLM thinking. Borges also drops any `<think>` block before parsing. |
-| `cache_dir` | Stores every answer on disk, keyed by model name, settings and prompt. A rerun sends no requests, and the answers can be audited. Serve different quantizations under different model names. |
-| `max_tokens` | Caps the answer length (a runaway answer otherwise holds a GPU slot). |
-| `max_tokens_field` | The request field that carries `max_tokens`: `max_completion_tokens` (default, what the OpenAI API, vLLM and SGLang read) or `max_tokens`. Set `max_tokens` for Ollama, which ignores `max_completion_tokens`. |
+| `base_url` | The server's address. Local servers ignore `api_key`, so you can leave it unset. |
+| `structured_output` | Sends the JSON schema of `as_detection` as `response_format`, so the answer can always be parsed. Small models break free-form JSON. |
+| `max_concurrency` | Requests in flight, in both LLM stages. `1` reproduces the paper's run. 16 to 64 keeps a vLLM GPU busy. |
+| `temperature`, `seed` | Keep `temperature: 0` and set a seed for repeatable answers. |
+| `extra_body` | Server-specific options, sent as they are. For example, it turns off thinking in Qwen3 or GLM. Borges also removes `<think>` blocks before parsing. |
+| `cache_dir` | Stores every answer on disk, keyed by model name, settings and prompt. A rerun sends only the missing requests. Give each quantization its own model name. |
+| `max_tokens` | Limits the answer length. |
+| `max_tokens_field` | The request field that carries `max_tokens`. The default is `max_completion_tokens`. Ollama needs `max_tokens`. |
+| `input_price_per_mtok`, `output_price_per_mtok` | US$ per million tokens, for the cost estimate in the log. Only `gpt-4o-mini` has a built-in price. |
 
-The old key `api.openai` still works as an alias of `api.llm`.
+The log counts answers that failed or could not be parsed ("N of M LLM answers failed"). Those ASNs get no siblings from the LLM. The old key `api.openai` still works as an alias of `api.llm`.
 
-Run the pipeline as usual. Failed or unparseable answers are counted in the log
-("N of M LLM answers failed"); they produce no siblings for that ASN.
+## Ollama
 
-### Ollama
+The `ollama` profile uses Qwen3-8B and Qwen3-VL, the models in the [evaluation](open-weight-evaluation.md).
 
-Ollama's OpenAI-compatible endpoint reads only `max_tokens` (it becomes Ollama's
-`num_predict`), while `langchain-openai` always sends the limit as
-`max_completion_tokens`. Without `max_tokens_field: max_tokens` the limit is silently
-ignored and a vision answer can run to tens of thousands of characters:
-
-```yaml
-api:
-  llm:
-    base_url: http://localhost:11434/v1
-    max_concurrency: 4           # match OLLAMA_NUM_PARALLEL on the server
-    max_tokens: 256
-    max_tokens_field: max_tokens
+```bash
+ollama pull qwen3:8b
+ollama pull qwen3-vl:8b-instruct
+borges --llm ollama pipeline run
 ```
 
-Both LLM stages send `max_concurrency` requests at a time, `favicon_analysis`
-included. Ollama runs at most `OLLAMA_NUM_PARALLEL` of them and queues the rest, so
-set the two to the same value. Each parallel slot needs its own context memory on the
-GPU. The shipped `ollama` profile sets `max_tokens_field` but no limit, since a limit
-can change `favicon_analysis` results.
+- **Parallel requests.** Set `OLLAMA_NUM_PARALLEL` on the server to the profile's `max_concurrency`, which is 4. Ollama queues any requests above that number. Each parallel slot needs its own context memory on the GPU.
+- **Answer length.** Ollama ignores `max_completion_tokens`, so a limit needs `max_tokens_field: max_tokens`. The profile sets that field but no limit, because a limit can change `favicon_analysis` results.
+
+## vLLM
+
+[vLLM](https://docs.vllm.ai) batches concurrent requests and can constrain answers to a JSON schema. Each profile has its `vllm serve` command at the top:
+
+| Profile | Model | Hardware |
+|---|---|---|
+| `vllm-qwen3` | Qwen3-8B | one GPU with 24 GB or more |
+| `vllm-glm` | GLM-4.5-Air (106B MoE, 12B active) | 2 × 80 GB, or one in FP8 |
+| `vllm-kimi` | Kimi K2 Instruct (1T MoE, 32B active) | a node of 8 × 80 GB or more |
+
+Set `base_url` to your server's address. To run `favicon_analysis`, replace `vision_model` with a model that accepts images. The profiles suggest one for each model. When you change a model, update `vllm serve` and `model` together.
 
 ## Cloudflare Workers AI (no GPU)
 
-[Workers AI](https://developers.cloudflare.com/workers-ai/) hosts open-weight
-models behind an [OpenAI-compatible endpoint](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/),
-so Borges can use them without a GPU. The free plan gives 10,000 neurons a day
-(Cloudflare's unit of usage), reset at 00:00 UTC; the paid plan bills per neuron
-([pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)).
+[Workers AI](https://developers.cloudflare.com/workers-ai/) hosts open-weight models. The free plan gives 10,000 neurons a day, Cloudflare's unit of usage, and resets at 00:00 UTC. The paid plan bills per neuron ([pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)).
 
-1. In the Cloudflare dashboard, create an API token with the Workers AI
-   permission, and copy your account ID.
-2. Put both in the environment, not in `config.yaml`:
+1. In the Cloudflare dashboard, create an API token with the Workers AI permission, and copy your account ID.
+2. Put both in the environment or in `.env`, not in `config.yaml`:
 
     ```bash
     export CLOUDFLARE_ACCOUNT_ID=...
     export CLOUDFLARE_API_TOKEN=...
     ```
 
-3. Check the backend with a few requests before a full run:
-
-    ```bash
-    python scripts/check_llm_backend.py --llm workers-ai --vision
-    ```
-
-    It fails only if the backend does not work. If the model finds other
-    siblings than expected, it says so as a warning.
-
-4. Run the pipeline with the profile:
+3. Run the pipeline:
 
     ```bash
     borges --llm workers-ai pipeline run
     ```
 
-    The `${CLOUDFLARE_ACCOUNT_ID}` and `${CLOUDFLARE_API_TOKEN}` placeholders
-    in [`workers-ai.yaml`](llm-backends/workers-ai.yaml) are read from the
-    environment (or a `.env` file); Borges names the variable if one is missing.
-    To use `config.yaml` instead, copy the whole profile into `api.llm`,
-    including `timeout: 120`: the default 30 s can be too short here.
+### When the quota runs out
 
-**When the daily quota runs out**, Workers AI answers HTTP 429 with error code
-3036. Retrying cannot help until the reset, so Borges stops the pipeline at once:
-the stage is not saved, later stages do not run, and the message says so.
-Answers received before are in `cache_dir`: run the same command after the
-reset and only the missing answers are requested. A full run may take more than
-one day of the free quota; the token counts in the log let you estimate it.
-"Capacity temporarily exceeded" (code 3040) is different: Borges waits
-`retry_delay`, as for any 429, and that answer counts as failed. Lower
-`max_concurrency` if it happens often.
+Borges stops the pipeline at once and says so (HTTP 429, code 3036). Run the same command after the reset. The answers already received are in `cache_dir`, so Borges requests only the missing ones. A full run may take more than one day of the free quota.
+
+"Capacity temporarily exceeded" (code 3040) is a different error. Borges waits `retry_delay`, and that answer counts as failed. If it happens often, lower `max_concurrency`.
+
+### Models
 
 | Stage | Model in the profile | Why |
 |---|---|---|
-| `as_detection` | `@cf/zai-org/glm-4.7-flash` | Cheap, 131k context, still on the free plan |
+| `as_detection` | `@cf/zai-org/glm-4.7-flash` | Cheap, 131k context, on the free plan |
 | `favicon_analysis` | `@cf/meta/llama-4-scout-17b-16e-instruct` | Accepts images |
 
-Avoid `@cf/qwen/qwen3-30b-a3b-fp8`: Cloudflare lists it for deprecation on
-2026-11-20. Some larger models (Kimi K2.6, GLM-5.2) need the paid plan and
-answer HTTP 403 (code 5035) on the free one. Check the
-[model catalog](https://developers.cloudflare.com/workers-ai/models/) before
-choosing another.
+Larger models such as Kimi K2.6 and GLM-5.2 need the paid plan and answer HTTP 403 (code 5035) on the free one. Cloudflare scheduled the deprecation of `@cf/qwen/qwen3-30b-a3b-fp8` for 2026-11-20. Check the [model catalog](https://developers.cloudflare.com/workers-ai/models/) before you choose another.
 
-Checked against the service (November 2026): image input through the
-OpenAI-compatible endpoint works with Llama 4 Scout, and
-`chat_template_kwargs: {enable_thinking: false}` turns off GLM-4.7-Flash's
-reasoning. Llama 4 Scout rejects `seed: 0` (error 5006, "seed must be >= 1"),
-so the profile uses `seed: 1`. GLM-4.7-Flash does not always answer
-`{"ASs": [...]}`: it may answer a bare list such as `[64497, 64498]`, or
-`null`, which Borges accepts. It has also answered `null` where the notes
-name siblings; those ASNs are still found by the regex when the text says
-`AS64497`, but compare a sample of results before relying on this model.
+### Tested behavior
 
-Not yet verified against the service:
+Requests to the service in November 2026 showed the following:
 
-- `structured_output`. [JSON mode](https://developers.cloudflare.com/workers-ai/features/json-mode/)
-  is documented for a few models only, and fails with "JSON Mode couldn't be
-  met" when the model cannot comply, so the profile leaves it off;
-- the exact error body of the OpenAI-compatible endpoint. Borges looks for code
-  3036 or "daily free allocation" in the error message and body;
-- how many neurons a full run takes.
+- Llama 4 Scout accepts images through the OpenAI-compatible endpoint. It rejects `seed: 0` (error 5006), so the profile uses `seed: 1`.
+- `chat_template_kwargs: {enable_thinking: false}` turns off GLM-4.7-Flash's reasoning.
+- GLM-4.7-Flash may answer a bare list or `null` instead of `{"ASs": [...]}`. Borges accepts both.
+- GLM-4.7-Flash has answered `null` for notes that name siblings. A regular expression still finds those written as `AS64497`. Compare a sample of results before you rely on this model.
 
-As with any other model, the mappings will differ from the paper's.
+These points are not verified:
+
+- `structured_output`. Cloudflare documents [JSON mode](https://developers.cloudflare.com/workers-ai/features/json-mode/) for a few models only, so the profile leaves it off.
+- The exact error body when the quota runs out. Borges looks for code 3036 or "daily free allocation".
+- The number of neurons that a full run uses.
