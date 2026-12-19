@@ -6,6 +6,8 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-19
+
 ### Added
 
 - The outputs of two full runs are archived on Hugging Face as
