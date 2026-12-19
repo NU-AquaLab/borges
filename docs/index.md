@@ -15,11 +15,11 @@ In the paper, sibling extraction reached 0.947 accuracy. The Organization Factor
 ## Downloads
 
 - [Paper PDF](https://nu-aqualab.github.io/borges-website/assets/borges-paper.pdf) (ACM IMC 2025)
-- [Artifacts, September 2025](https://nu-aqualab.github.io/borges-website/assets/borges-artifacts-sept25.zip): the dataset and supplementary materials
+- [Run archive on Hugging Face](https://huggingface.co/datasets/estcarisimo/borges): the outputs of two full Borges runs, September 2025 and December 2026
 - [Source code](https://github.com/NU-AquaLab/borges)
 
-!!! warning "The artifacts are a September 2025 snapshot"
-    Companies merge and disappear. Edgio did so between the paper's submission and its presentation. For current mappings, [run Borges](getting-started.md) on new data.
+!!! warning "The run archive is not a maintained dataset"
+    The archive shows what Borges produces. The snapshots contain errors and are not corrected by hand, and companies merge and disappear: Edgio did so between the paper's submission and the paper's presentation. For current mappings, [run Borges](getting-started.md) on new data and check the output.
 
 ## Citation
 
