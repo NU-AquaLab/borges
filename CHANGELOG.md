@@ -8,6 +8,10 @@ Changes that alter the inferred mappings are listed separately under *Changed (r
 
 ### Added
 
+- The outputs of two full runs are archived on Hugging Face as
+  [`estcarisimo/borges`](https://huggingface.co/datasets/estcarisimo/borges): the September 2025 run and a
+  December 2026 run made with this code and open-weight models. The README has a badge
+  and the documentation links the archive instead of the September 2025 zip file.
 - `borges --model NAME` (or `BORGES_MODEL`) replaces `api.llm.model` for one command,
   after any `--llm` profile. `scripts/check_llm_backend.py --model NAME` tries a model
   before a full run.

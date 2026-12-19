@@ -162,7 +162,7 @@ such groups, because it compares domain names.
 
 3. Build a `network_groups` parquet that takes the chosen `group_type` rows from this
    run and the others from the
-   [published artifacts](https://nu-aqualab.github.io/borges-website/assets/borges-artifacts-sept25.zip),
+   [published run archive](https://huggingface.co/datasets/estcarisimo/borges) (folder `2025-09/`),
    then replay it, with `--guard on` for the guarded row:
 
    ```bash
