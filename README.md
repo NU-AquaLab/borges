@@ -3,7 +3,7 @@
 **Borges** (*Better ORGanizations Entities mappingS*) maps Autonomous Systems (ASes) to the organizations that operate them. It finds sibling ASes: networks that one company runs, even when WHOIS lists them under different organizations. It is the code of the ACM IMC 2025 paper [*Learning AS-to-Organization Mappings with Borges*](https://doi.org/10.1145/3730567.3732918).
 
 [![CI](https://github.com/NU-AquaLab/borges/actions/workflows/ci.yml/badge.svg)](https://github.com/NU-AquaLab/borges/actions/workflows/ci.yml)
-[![Website](https://img.shields.io/badge/website-nu--aqualab.github.io%2Fborges-blue.svg)](https://nu-aqualab.github.io/borges/)
+[![Docs](https://img.shields.io/badge/docs-nu--aqualab.github.io%2Fborges-blue.svg)](https://nu-aqualab.github.io/borges/)
 [![Paper](https://img.shields.io/badge/DOI-10.1145%2F3730567.3732918-informational.svg)](https://doi.org/10.1145/3730567.3732918)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/borges.svg)](https://pypi.org/project/borges/)
